@@ -13,6 +13,7 @@
 #include "Engine2D/AprEntity/AprPolygon.h"
 #include "Engine2D/AprEntity/AprQRCode.h"
 #include "Engine2D/AprEntity/AprSmartLine.h"
+#include "Engine2D/AprEntity/AprPath.h"
 #include "Engine2D/AprEntity/AprText.h"
 #include "Engine3D/AprEntity/AprMeshEntity.h"
 #include "Engine/Layer/AprLayer.h"
@@ -50,6 +51,8 @@ namespace Fio
                 return apr::proto::ENTITY_SPLINE;
             case Eg::EType::SMARTLINE:
                 return apr::proto::ENTITY_SMARTLINE;
+            case Eg::EType::PATH:
+                return apr::proto::ENTITY_PATH;
             case Eg::EType::TEXT:
                 return apr::proto::ENTITY_TEXT;
             case Eg::EType::BAR_CODE:
@@ -93,6 +96,8 @@ namespace Fio
                 return Eg::EType::SPLINE;
             case apr::proto::ENTITY_SMARTLINE:
                 return Eg::EType::SMARTLINE;
+            case apr::proto::ENTITY_PATH:
+                return Eg::EType::PATH;
             case apr::proto::ENTITY_TEXT:
                 return Eg::EType::TEXT;
             case apr::proto::ENTITY_BAR_CODE:
@@ -321,6 +326,33 @@ namespace Fio
                 {
                     serializeEntity(*segment, data->add_segments());
                 }
+            }
+            break;
+        }
+
+        case Eg::EType::PATH:
+        {
+            const auto* path = static_cast<const Eg::AprPath*>(&entity);
+            auto* data = out->mutable_path_data();
+            data->mutable_segments()->Reserve(static_cast<int>(path->segmentCount()));
+            for (const auto& seg : path->segments())
+            {
+                auto* s = data->add_segments();
+                switch (seg.kind)
+                {
+                case Eg::AprPathSegKind::Line:   s->set_kind(apr::proto::PATH_SEG_LINE); break;
+                case Eg::AprPathSegKind::Cubic:  s->set_kind(apr::proto::PATH_SEG_CUBIC); break;
+                case Eg::AprPathSegKind::Quad:   s->set_kind(apr::proto::PATH_SEG_QUAD); break;
+                case Eg::AprPathSegKind::Arc:    s->set_kind(apr::proto::PATH_SEG_ARC); break;
+                }
+                toProtoVec2(seg.end, s->mutable_end());
+                toProtoVec2(seg.c1, s->mutable_c1());
+                toProtoVec2(seg.c2, s->mutable_c2());
+                toProtoVec2(seg.arcCenter, s->mutable_arc_center());
+                s->set_arc_radius(seg.arcRadius);
+                s->set_arc_start_angle(seg.arcStartAngle);
+                s->set_arc_end_angle(seg.arcEndAngle);
+                s->set_arc_ccw(seg.arcCCW);
             }
             break;
         }
@@ -645,6 +677,42 @@ namespace Fio
                 }
             }
             result = std::move(smart);
+            break;
+        }
+
+        case Eg::EType::PATH:
+        {
+            auto path = std::make_unique<Eg::AprPath>();
+            if (protoEntity.has_path_data())
+            {
+                const auto& pd = protoEntity.path_data();
+                std::vector<Eg::AprPathSeg> segs;
+                segs.reserve(static_cast<size_t>(pd.segments_size()));
+                for (int j = 0; j < pd.segments_size(); ++j)
+                {
+                    const auto& s = pd.segments(j);
+                    Eg::AprPathSeg seg;
+                    switch (s.kind())
+                    {
+                    case apr::proto::PATH_SEG_LINE:  seg.kind = Eg::AprPathSegKind::Line;  break;
+                    case apr::proto::PATH_SEG_CUBIC: seg.kind = Eg::AprPathSegKind::Cubic; break;
+                    case apr::proto::PATH_SEG_QUAD:  seg.kind = Eg::AprPathSegKind::Quad;  break;
+                    case apr::proto::PATH_SEG_ARC:   seg.kind = Eg::AprPathSegKind::Arc;   break;
+                    default: seg.kind = Eg::AprPathSegKind::Line; break;
+                    }
+                    seg.end = fromProtoVec2(s.end());
+                    seg.c1 = fromProtoVec2(s.c1());
+                    seg.c2 = fromProtoVec2(s.c2());
+                    seg.arcCenter = fromProtoVec2(s.arc_center());
+                    seg.arcRadius = s.arc_radius();
+                    seg.arcStartAngle = s.arc_start_angle();
+                    seg.arcEndAngle = s.arc_end_angle();
+                    seg.arcCCW = s.arc_ccw();
+                    segs.push_back(seg);
+                }
+                path->setSegments(std::move(segs));
+            }
+            result = std::move(path);
             break;
         }
 

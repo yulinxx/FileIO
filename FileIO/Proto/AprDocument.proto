@@ -351,6 +351,7 @@ enum EntityType {
     ENTITY_MESH       = 16;   // 3D 网格图元
     ENTITY_GROUP      = 17;   // 群组
     ENTITY_FILL_REGION = 18;  // 色块填充区域（三角形顶点流 + 来源图元）
+    ENTITY_PATH       = 19;   // 可编辑路径（节点编辑统一曲线容器）
 }
 
 // ---------------------------- 各图元特有数据 ----------------------------
@@ -409,6 +410,30 @@ message SplineData {
 // SmartLine 递归包含子图元
 message SmartLineData {
     repeated EntityData segments = 1;   // 子图元列表
+}
+
+// 可编辑路径段（AprPath）
+enum PathSegKind {
+    PATH_SEG_LINE  = 0;
+    PATH_SEG_CUBIC = 1;
+    PATH_SEG_QUAD  = 2;
+    PATH_SEG_ARC   = 3;
+}
+
+message PathSegData {
+    PathSegKind kind            = 1;
+    Vec2d       end             = 2;  // 终点
+    Vec2d       c1              = 3;  // Cubic 控制点1 / Quad 控制点
+    Vec2d       c2              = 4;  // Cubic 控制点2
+    Vec2d       arc_center      = 5;  // Arc 圆心
+    double      arc_radius      = 6;
+    double      arc_start_angle = 7;  // 弧度
+    double      arc_end_angle   = 8;  // 弧度
+    bool        arc_ccw         = 9;
+}
+
+message PathData {
+    repeated PathSegData segments = 1;
 }
 
 message TextData {
@@ -518,6 +543,7 @@ message EntityData {
         ImageData      image_data      = 24;
         MeshData       mesh_data       = 25;
         FillRegionData fill_region_data = 53;
+        PathData       path_data       = 54;
     }
 
     // === 加载加速数据（可选） ===
