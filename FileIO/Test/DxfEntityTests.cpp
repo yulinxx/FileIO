@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -424,4 +425,127 @@ TEST(DxfEntityTest, EntitiesOnlyDxfWithoutHeaderIsParsed)
     const Fio::FioParseResult r = parser.parseToIR(path.string().c_str());
     EXPECT_EQ(r.entityCount, 1u);
     removeFile(path.string());
+}
+
+// ---- 2026-11-22 导入几何/图层修复回归 ----
+
+TEST(DxfEntityTest, NegativeExtrusionEllipseKeepsWcsCenterAndReversesParams)
+{
+    // ELLIPSE 的圆心/长轴本来就是 WCS 坐标：-Z 挤出不能再做 OCS 镜像（旧实现把圆心 x 取反），
+    // 只把参数走向反过来：sa→ea = 0→π/2 在 -Z 平面里等价于标准椭圆的 -π/2→0。
+    std::string ents;
+    ents += "0\nELLIPSE\n8\n0\n10\n5.0\n20\n2.0\n30\n0.0\n11\n3.0\n21\n0.0\n31\n0.0\n";
+    ents += "210\n0.0\n220\n0.0\n230\n-1.0\n40\n0.5\n41\n0.0\n42\n1.5707963267948966\n";
+
+    const std::string path = writeDxf("apr_dxf_ellipse_negz.dxf", "", ents);
+    ASSERT_FALSE(path.empty());
+
+    Fio::DxfParser parser;
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    ASSERT_EQ(r.entityCount, 1u);
+    const Fio::EntityInfo& e = r.entities[0];
+    ASSERT_EQ(e.type, Fio::EntityType::Ellipse);
+    EXPECT_NEAR(e.ellipse.cx, 5.0, 1e-9);
+    EXPECT_NEAR(e.ellipse.cy, 2.0, 1e-9);
+    EXPECT_NEAR(e.ellipse.rx, 3.0, 1e-9);
+    EXPECT_NEAR(e.ellipse.ry, 1.5, 1e-9);
+    EXPECT_NEAR(e.ellipse.sa, -1.5707963267948966, 1e-9);
+    EXPECT_NEAR(e.ellipse.ea, 0.0, 1e-9);
+    removeFile(path);
+}
+
+TEST(DxfEntityTest, SplineFitPolylineSkipsFrameControlVertices)
+{
+    // POLYLINE flags=4（样条拟合）：VERTEX flags=16 是控制框，不在曲线上；flags=8 才是拟合出的曲线点
+    std::string ents;
+    ents += "0\nPOLYLINE\n8\n0\n66\n1\n10\n0.0\n20\n0.0\n30\n0.0\n70\n4\n";
+    const double frame[][2] = { { 0.0, 0.0 }, { 10.0, 10.0 }, { 20.0, 0.0 } };
+    const double fit[][2] = { { 0.0, 0.0 }, { 5.0, 4.0 }, { 10.0, 5.0 }, { 15.0, 4.0 }, { 20.0, 0.0 } };
+    for (const auto& p : frame)
+    {
+        ents += "0\nVERTEX\n8\n0\n10\n" + std::to_string(p[0]) + "\n20\n" + std::to_string(p[1]) + "\n30\n0.0\n70\n16\n";
+    }
+    for (const auto& p : fit)
+    {
+        ents += "0\nVERTEX\n8\n0\n10\n" + std::to_string(p[0]) + "\n20\n" + std::to_string(p[1]) + "\n30\n0.0\n70\n8\n";
+    }
+    ents += "0\nSEQEND\n8\n0\n";
+
+    const std::string path = writeDxf("apr_dxf_polyline_splinefit.dxf", "", ents);
+    ASSERT_FALSE(path.empty());
+
+    Fio::DxfParser parser;
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    ASSERT_EQ(r.entityCount, 1u);
+    EXPECT_EQ(r.entities[0].type, Fio::EntityType::Polyline);
+    EXPECT_EQ(r.entities[0].vertexCount, 5u) << "控制框顶点混进了轮廓";
+    const std::vector<double> v = readVerts(r, r.entities[0]);
+    ASSERT_EQ(v.size(), 10u);
+    EXPECT_NEAR(v[2], 5.0, 1e-9);
+    EXPECT_NEAR(v[3], 4.0, 1e-9);
+    removeFile(path);
+}
+
+namespace
+{
+    /// 自带 LAYER 表的最小 DXF（writeDxf 只登记图层 "0"）
+    std::string writeDxfWithLayers(const std::string& fileName, const std::string& layerRecords, const std::string& ents)
+    {
+        const std::filesystem::path path = std::filesystem::temp_directory_path() / fileName;
+        std::ofstream out(path, std::ios::binary);
+        if (!out)
+        {
+            return {};
+        }
+        out << "0\nSECTION\n2\nHEADER\n0\nENDSEC\n";
+        out << "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n2\n";
+        out << "0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n" << layerRecords;
+        out << "0\nENDTAB\n0\nENDSEC\n";
+        out << "0\nSECTION\n2\nBLOCKS\n0\nENDSEC\n";
+        out << "0\nSECTION\n2\nENTITIES\n" << ents << "0\nENDSEC\n0\nEOF\n";
+        out.close();
+        return path.string();
+    }
+
+    uint32_t layerIdByName(const Fio::FioParseResult& r, const char* name)
+    {
+        for (uint32_t i = 0; i < r.layerCount; ++i)
+        {
+            if (std::strcmp(r.layers[i].name, name) == 0)
+            {
+                return r.layers[i].sourceId;
+            }
+        }
+        return 0u;
+    }
+}  // namespace
+
+TEST(DxfEntityTest, LayerNameIsMatchedCaseInsensitively)
+{
+    // 表里是 "CUT"（红色、关闭），图元写的是 "cut"：必须归到同一层，
+    // 而不是补登记一个默认黑色、可见的 "cut" 新层（BYLAYER 颜色与关闭状态全丢）
+    const std::string layers = "0\nLAYER\n2\nCUT\n70\n0\n62\n-1\n6\nCONTINUOUS\n";
+    const std::string ents = "0\nLINE\n8\ncut\n62\n256\n10\n0.0\n20\n0.0\n30\n0.0\n11\n10.0\n21\n0.0\n31\n0.0\n";
+
+    const std::string path = writeDxfWithLayers("apr_dxf_layer_case.dxf", layers, ents);
+    ASSERT_FALSE(path.empty());
+
+    Fio::DxfParser parser;
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    ASSERT_EQ(r.entityCount, 1u);
+    EXPECT_EQ(r.layerCount, 2u) << "大小写不同的图层名被重复登记";
+
+    const uint32_t cutId = layerIdByName(r, "CUT");
+    ASSERT_NE(cutId, 0u);
+    EXPECT_EQ(layerIdByName(r, "cut"), 0u);
+    EXPECT_EQ(r.entities[0].layerSourceId, cutId);
+    for (uint32_t i = 0; i < r.layerCount; ++i)
+    {
+        if (r.layers[i].sourceId == cutId)
+        {
+            EXPECT_FALSE(r.layers[i].visible);  // 62 为负 = 图层关闭
+            EXPECT_EQ(r.layers[i].color & 0x00FFFFFFu, 0x00FF0000u);  // ACI 1 = 红
+        }
+    }
+    removeFile(path);
 }

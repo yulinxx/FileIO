@@ -3,37 +3,10 @@ syntax = "proto3";
 package apr.proto;
 
 // ============================================================
-// April Document 序列化协议定义
-// 版本: 2
-// 用于 .apr 文件的二进制序列化/反序列化
+// April Document 序列化协议定义（.apr 二进制格式）
 //
-// 设计原则:
-//   1. 所有字段使用 proto3 语法，默认值自动处理
-//   2. 广泛使用 repeated/repeated map 支持扩展
-//   3. 保留 reserved 字段用于未来兼容
-//   4. oneof 用于区分图元类型，保证类型安全
-//
-// ============================================================
-// 字段号是唯一不可逆的东西
-// ============================================================
-// 其余一切（结构、命名、语义）都能靠"新字段 + 旧字段降级读取"演进，
-// 唯独字段号：一旦某个号被用掉又被删，就只能 reserved 掉，永远不能再赋给别的含义。
-// 因此本文件新增字段时遵守三条：
-//   1. 新增只用本 message 里连续的空号，并且一次性把该 message 的"未来可能字段"
-//      全部规划进来（哪怕本次不用，也先占号，见各 message 末尾的 reserved）；
-//   2. 删除字段时改为 reserved，并在注释里写明它曾经的含义；
-//   3. 语义变更不改字段号，而是新增字段 + 旧字段标记 legacy。
-//
-// v2 相对 v1 的变化（全部是纯新增，v1 文件可被 v2 读取）：
-//   - 新增 ProcessData / ProcessParamsData：工艺（加工参数）成为一等文档对象
-//     （v1 把工艺参数挂在图层上，无法表达"同层不同参数"和"多工序"）
-//   - LayerData 新增 output / default_process_id
-//   - EntityData 新增 process_id（图元级覆盖，本次预留）
-//   - DocumentMetadata 新增 units（文档长度单位，几何恒为 mm）
-//   - 新增 ProjectSettings（机器档案引用，仅用于追溯）
-//   - 新增 HardwareProfileData + 根级 hardware_profiles=8（图层 id 引用所指向的
-//     功率/速度/频率值集；纯新增，旧文件无此字段时读端不改运行时 Profile）
-//   - HardwareInfo 降级为 legacy（只保留读取兼容，不再写入新字段）
+// 不做旧文件兼容：读写两端始终是同一版本的软件，文件头版本号不一致直接拒绝打开。
+// 字段按需增删，不保留占位号，也不保留只为读旧文件存在的字段/分支。
 // ============================================================
 
 option optimize_for = LITE_RUNTIME;  // 减少生成代码体积，适合移动/嵌入式
@@ -102,16 +75,13 @@ message DocumentMetadata {
     string computer_username = 12;  // 创建/修改文件的电脑用户名
     string os_version        = 13;  // 操作系统版本详情 (如 "Windows 11 23H2", "macOS 14.5")
 
-    // === 长度单位 (v2 新增) ===
+    // === 长度单位 ===
     // 文档声明的长度单位。**几何坐标恒为毫米**，本字段只记录"用户以为自己在用什么单位"，
     // 用于界面显示与导入校验；写入方目前恒填 0，读取方遇到 1 必须给出"暂不支持英制文档"的
     // 显式错误，而不是按毫米静默读入（那会让整份图小 25.4 倍）。
     //   0 = mm（默认，恒等）
     //   1 = inch（保留，未实现）
     int32  units             = 14;
-
-    bytes  reserved          = 20;  // 保留用于未来结构扩展
-    reserved 21 to 29;              // v2 占位：直接在 21..29 号扩展，不要复用 20
 }
 
 // ---------------------------- 图层 ----------------------------
@@ -126,49 +96,26 @@ message LayerData {
     uint32 layer_type       = 7;   // 图层类型 (0=VECTOR, 1=BITMAP)
     bool   fill             = 8;   // 是否填充图层
     uint32 fill_color       = 9;   // 填充颜色 ARGB（高 8 位为 alpha）
-    // 兼容说明：历史文件由旧写路径产出，颜色高 8 位可能是 0（未设置/缺省），
-    // 读端统一按不透明（0xFF）处理，避免旧工程加载后整体变透明。
 
-    // === v2 新增：加工语义 ===
-    // 是否输出到设备。**与 visible 严格分离**：
-    //   - visible=false, output=true  → 不显示但要加工（模板/定位辅助线常见需求）
+    // === 加工语义 ===
+    // 是否输出到设备。与 visible / locked **分开存储**（不可合并），但加工判定是三者叠加：
+    //   output && !(skip_hidden_layers && !visible) && !(skip_locked_layers && locked)
+    // skip_* 见 ProcessModelGlobal，缺省为 true，因此默认配置下：
     //   - visible=true,  output=false → 显示但不加工（尺寸标注、参考底图）
-    // v1 文件没有本字段，读取方按 proto3 默认 false 处理会**导致旧文件整体不加工**，
-    // 因此读端必须用 has 语义兜底：字段缺失时回退为 true（见 AprSerializer 的迁移分支）。
-    optional bool output    = 10;
+    //   - visible=false 或 locked=true → 不加工；需关闭对应 skip_* 才会加工
+    bool   output           = 10;
 
     // 本图层默认使用的工艺 ID；0 表示"未指定，使用工程默认工艺"
     uint32 default_process_id = 11;
 
-    // 本图层关联的硬件 Profile ID。proto3 int32 默认值 0 与 C++ 默认 hardwareProfileId=0 对齐。
-    // 版本策略：v1/v2 旧文件没有本字段 → 读端拿到 0（默认 profile），与"未指定"语义等价；
-    // 新写端总是写真实值，因此不存在"字段缺失"与"显式 0"需要区分的场景。
+    // 本图层关联的硬件 Profile ID（0 = 默认 Profile）
     int32 hardware_profile_id = 12;
 
-    // 填充专属硬件 Profile ID。-1 表示"未设置，回退到 hardware_profile_id"
-    // 使用 optional 以区分"旧文件无此字段"（→ 回退 -1）和"显式设为 0"。
-    optional int32 fill_hardware_profile_id = 13;
-
-    reserved 14 to 19;              // v2 占位
+    // 填充专属硬件 Profile ID。-1 表示"未设置，回退到 hardware_profile_id"；写端总是显式写入
+    int32 fill_hardware_profile_id = 13;
 }
 
-// ---------------------------- 硬件信息 ----------------------------
-
-// 【legacy / 只读】v1 的硬件快照。
-// 保留字段号与读取路径，但 v2 起不再新增内容：真正的机器身份属于"机器档案"
-// （Main/Src/Hardware/MachineProfile，装在现场的 JSON），不属于文档；
-// 文档只通过 ProjectSettings.machine_profile_ref 记录"这份图是为哪台机器出的"。
-message HardwareInfo {
-    string laser_type         = 1;   // 激光类型 (如 "CO2", "Fiber")
-    string controller_model   = 2;   // 控制器型号
-    double max_power          = 3;   // 最大功率 (瓦)
-    double work_area_width    = 4;   // 工作区域宽度 (mm)
-    double work_area_height   = 5;   // 工作区域高度 (mm)
-    repeated PropertyEntry custom_properties = 6;  // 硬件扩展属性
-    bytes  reserved           = 20;  // 保留
-}
-
-// ---------------------------- 工艺（v2 新增） ----------------------------
+// ---------------------------- 工艺 ----------------------------
 
 // 一组加工参数的快照。字段与 Engine/Common/Include/Engine/Process/ProcessParams.h
 // 的 Eg::ProcessParams 一一对应，改动必须两边同步（有单测比对支持的键集合）。
@@ -201,8 +148,7 @@ message ProcessParamsData {
     // 空移速度（mm/s），= 0 时使用工程默认值
     double rapid_speed_mm_per_sec = 14;
 
-    // v3 新增：焦距补偿（mm）。旧文件没有本字段 → proto3 默认 0.0，
-    // 与 C++ HardwareProfile::focusOffset 默认值一致（不补偿），无需迁移分支。
+    // 焦距补偿（mm）
     double focus_offset_mm   = 15;
 
     repeated PropertyEntry custom_properties = 20;
@@ -211,9 +157,8 @@ message ProcessParamsData {
     double lead_in_length_mm   = 22;
     int32  lead_in_mode        = 23;  // 0=切线, 1=法向, 2=斜线
     double lead_in_angle_deg   = 24;
-    // 轮廓顺序（0=文档顺序，1=先内后外）。旧文件默认 0，行为与旧版一致。
+    // 轮廓顺序（0=文档顺序，1=先内后外）
     int32  contour_ordering    = 25;
-    reserved 26 to 49;             // v2 占位：新增参数直接用 26..49，不要塞进 custom_properties
 }
 
 // 工艺对象：一段"用什么参数、加工哪些目标、按什么顺序"。
@@ -240,14 +185,12 @@ message ProcessData {
     bool   output   = 7;
 
     repeated PropertyEntry custom_properties = 8;
-    reserved 20 to 49;
 }
 
-// ---------------------------- 硬件参数值集（v2 补齐） ----------------------------
+// ---------------------------- 硬件参数值集 ----------------------------
 
 // 图层上的 hardware_profile_id / fill_hardware_profile_id 只是**引用**，
-// 真正决定功率/速度/频率的是这组值。旧写路径只存图层表不存值集，
-// 打开文件后所有引用都落回运行时默认 Profile，用户设置的参数静默丢失。
+// 真正决定功率/速度/频率的是这组值。
 // 值集与 Engine2D/Interaction/HardwareProfileManager.h 的 HardwareProfile 一一对应：
 //   frequency 单位 kHz、focus_offset 单位 mm（与 Eg::ProcessParams 的 Hz 不同，别混）。
 message HardwareProfileData {
@@ -263,28 +206,25 @@ message HardwareProfileData {
     double lead_in_length_mm  = 9;   // 引入线长度（mm），0 = 不引入
     int32  lead_in_mode       = 10;  // 0=切线, 1=法向, 2=斜线
     double lead_in_angle_deg  = 11;  // 斜线引入角度（度）
-    // 轮廓顺序（0=文档顺序，1=先内后外）。旧文件默认 0。
+    // 轮廓顺序（0=文档顺序，1=先内后外）
     int32  contour_ordering   = 12;
-    reserved 13 to 19;
 }
 
-// ---------------------------- 作业级工艺模型（v4） ----------------------------
+// ---------------------------- 作业级工艺模型 ----------------------------
 //
 // 与 ProcessData / HardwareProfileData 的关系：
 //   - ProcessParamsData 仍是基础参数的权威载体；
 //   - ProcessModelData 是「作业提交时」的完整快照：基础参数 + 每层细节
 //     （割缝/引入引出/穿孔/拐角/功率曲线/遍次/共边）+ 全局设置；
-//   - 旧版本软件忽略本字段；新版本软件优先读本字段，缺失时从
-//     processes + hardware_profiles + layers 迁移。
+//   - 文档有模型时才写；没有该块即没有模型（细节一律按继承/关闭）。
 //
-// 兼容规则：version 单调递增；读到更高版本必须拒绝，不许静默降级。
+// version 读到更高版本必须拒绝，不许静默降级。
 message ProcessModelData {
     uint32 version = 1;                     // 模型版本（当前 1）
     ProcessParamsData defaults = 2;         // 未单独配置图层的默认基础参数
     ProcessDetailData default_detail = 3;   // 未单独配置图层的默认细节
     ProcessModelGlobal global = 4;          // 作业级全局设置
     repeated ProcessModelLayer layers = 5;  // 每层工艺
-    reserved 6 to 19;
 }
 
 message ProcessModelGlobal {
@@ -295,7 +235,6 @@ message ProcessModelGlobal {
     bool skip_locked_layers = 5;
     bool emit_trailing_laser_off = 6;
     bool fail_on_unmachinable = 7;
-    reserved 8 to 19;
 }
 
 message ProcessModelLayer {
@@ -303,7 +242,6 @@ message ProcessModelLayer {
     bool output_enabled = 2;
     ProcessParamsData params = 3;
     ProcessDetailData detail = 4;
-    reserved 5 to 19;
 }
 
 message ProcessDetailData {
@@ -314,7 +252,6 @@ message ProcessDetailData {
     PowerCurveSpecData power_curve = 5;
     PassStrategySpecData pass_strategy = 6;
     CommonEdgeSpecData common_edge = 7;
-    reserved 8 to 19;
 }
 
 message KerfSpecData {
@@ -323,7 +260,6 @@ message KerfSpecData {
     // CAM 的总缝宽在桥接处经显式换算，不直接落盘。
     double kerf_mm = 2;
     double arc_tolerance_mm = 4;
-    reserved 3;
 }
 
 message LeadInOutSpecData {
@@ -392,7 +328,6 @@ message ProjectSettings {
     uint32 default_process_id  = 2;
 
     repeated PropertyEntry custom_properties = 4;
-    reserved 20 to 49;
 }
 
 // ---------------------------- 图元类型枚举 ----------------------------
@@ -408,7 +343,6 @@ enum EntityType {
     ENTITY_BEZIER2    = 7;
     ENTITY_BEZIER     = 8;
     ENTITY_SPLINE     = 9;
-    ENTITY_NURBS      = 10;
     ENTITY_SMARTLINE  = 11;
     ENTITY_TEXT       = 12;
     ENTITY_BAR_CODE   = 13;
@@ -472,13 +406,6 @@ message SplineData {
     repeated Vec2d control_points = 4;   // 控制点向量
 }
 
-message NurbsData {
-    int32  degree          = 1;   // 曲线阶数
-    repeated double knots         = 2;   // 节点向量
-    repeated double weights       = 3;   // 权重向量
-    repeated Vec2d control_points = 4;   // 控制点向量
-}
-
 // SmartLine 递归包含子图元
 message SmartLineData {
     repeated EntityData segments = 1;   // 子图元列表
@@ -504,8 +431,8 @@ message BarCodeData {
 message QRCodeData {
     string data         = 1;   // 二维码内容
     double module_size  = 2;   // 模块尺寸
-    optional int32 ecc          = 3;  // 纠错等级 0=L 1=M 2=Q 3=H（缺省读端回落 M）
-    optional int32 border_size  = 4;  // 静区宽度（模块数，缺省读端回落 4）
+    int32  ecc          = 3;   // 纠错等级 0=L 1=M 2=Q 3=H
+    int32  border_size  = 4;   // 静区宽度（模块数）
 }
 
 message ImageData {
@@ -521,7 +448,6 @@ message ImageData {
 
 // 3D 网格图元数据
 message MeshData {
-    string name                  = 1;   // 网格名称
     repeated Vec3fData vertices  = 2;   // 顶点位置
     repeated Vec3fData normals   = 3;   // 顶点法线
     // 材质属性
@@ -585,7 +511,6 @@ message EntityData {
         Bezier2Data    bezier2_data    = 16;
         BezierData     bezier_data     = 17;
         SplineData     spline_data     = 18;
-        NurbsData      nurbs_data      = 19;
         SmartLineData  smartline_data  = 20;
         TextData       text_data       = 21;
         BarCodeData    barcode_data    = 22;
@@ -599,33 +524,21 @@ message EntityData {
     // 包围盒缓存：写入方为保存时的真实包围盒；读取方据此跳过 computeBBox()
     // （Bezier/Spline/NURBS 等曲线图元的包围盒需离散化，批量加载时开销显著）。
     //
-    // 兼容性说明：
-    //   - 旧版本软件读新文件：protobuf 未知字段自动忽略，行为退化为"现场计算"，无影响。
-    //   - 新版本软件读旧文件：字段缺失，has_cached_bbox() 为 false，同样现场计算。
-    //   - 数据正确性：.apr 的 CRC32 覆盖整个 payload，校验失败即拒绝加载，
-    //     因此通过校验的文件其 cached_bbox 必然与几何数据来自同一次写入。
+    // 数据正确性：.apr 的 CRC32 覆盖整个 payload，校验失败即拒绝加载，
+    // 因此通过校验的文件其 cached_bbox 必然与几何数据来自同一次写入。
     optional BBoxData cached_bbox = 26;
 
-    // === v2 新增：图元级工艺覆盖 ===
-    // 0 / 缺失 = 跟随所属图层的 default_process_id，再退到工程默认工艺。
-    // 本次（v2）只落字段与读写，界面暂不开放入口；先占号是为了避免以后为一个
-    // "其实早该有"的能力再升一次格式版本。
+    // === 图元级工艺覆盖 ===
+    // 0 / 缺失 = 跟随所属图层的 default_process_id，再退到工程默认工艺（界面暂不开放入口）。
     optional uint32 process_id = 27;
 
-    reserved 28 to 49;              // v2 占位
 
-    // === v3 新增：图元可见性 / 锁定 ===
-    // 3D 场景保存/恢复需要。旧文件缺失这两个字段时：
-    //   visible 按 true 处理（AprEntity 构造默认可见）；
-    //   locked  按 false 处理。
-    // 使用 optional 是为了区分「旧文件没写」与「显式写了 false」。
-    optional bool visible = 50;
-    optional bool locked = 51;
+    // === 图元可见性 / 锁定（写端总是显式写入）===
+    bool visible = 50;
+    bool locked = 51;
 
     // === 图元覆盖色（含 alpha） ===
-    // 仅当图元存在独立覆盖色时写入；字段缺失表示「跟随图层颜色」，与旧文件语义一致。
-    // 高 8 位为 alpha；历史文件没有本字段，读取后自然保持跟随图层色。
-    // 若字段存在但 alpha 位为 0，按不透明（0xFF）处理，避免缺省数据把图元变透明。
+    // 仅当图元存在独立覆盖色时写入；字段缺失表示「跟随图层颜色」。高 8 位为 alpha，原样保留。
     optional uint32 override_argb = 52;
 }
 
@@ -636,24 +549,22 @@ message AprDocument {
     DocumentMetadata metadata = 1;   // 文档元信息
     repeated LayerData layers  = 2;   // 图层列表
     repeated EntityData entities = 3; // 图元列表
-    HardwareInfo hardware      = 4;   // [legacy] v1 硬件快照，只读
     repeated GroupData groups  = 5;   // 群组列表
 
-    // === v2 新增 ===
     repeated ProcessData processes = 6;   // 工艺列表（加工参数的一等载体）
     ProjectSettings project_settings = 7; // 工程级设置（机器引用、默认工艺）
 
-    // === v2 补齐：硬件 Profile 值集 ===
-    // LayerData.hardware_profile_id / fill_hardware_profile_id 只是 id 引用，
-    // 没有值集就等于没存参数。旧文件没有本字段：读端保持运行时现有 Profile，
-    // 不清空、不重置；旧版本软件读新文件时 protobuf 忽略未知字段，行为退化如旧。
+    // 硬件 Profile 值集：LayerData.hardware_profile_id / fill_hardware_profile_id 引用它。
+    // 打开文档时整体替换运行时 Profile。
     repeated HardwareProfileData hardware_profiles = 8;
 
-    // === 扩展预留 ===
-    // 8 已用于 hardware_profiles，9 用于作业级工艺模型。
-    // 旧版本软件读新文件时 protobuf 忽略 process_model，行为与旧版一致。
+    // 作业级工艺模型（文档有模型时才写）
     ProcessModelData process_model = 9;
 
-    reserved 10 to 99;                // v2 之后的常规扩展位
-    reserved 100 to 200;              // 为未来大版本扩展预留字段号
+    // === 加工顺序 ===
+    // 图层 id 列表，按加工先后排列，与 layers 的先后（显示顺序 / 绘制上下）是两件事。
+    // 空 = 未自定义：加工顺序跟随 layers 的先后。
+    // 列表里没有的图层（如后来新建的）排在末尾、按显示顺序；不存在的 id 忽略。
+    repeated uint32 machining_layer_order = 10;
+
 }

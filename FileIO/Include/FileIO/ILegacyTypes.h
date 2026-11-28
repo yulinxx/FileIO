@@ -2,8 +2,11 @@
 
 // Legacy 解析/写入类型定义
 //
-// ParseResult/WriteResult/DxfLayerInfo 与 ILegacyParser::parse / ILegacyWriter::write
-// 携带 STL 类型，跨越 DLL 边界不安全，因此只在 FileIO.dll 内部消费。
+// 导入侧的 ILegacyParser::parse 与 DXF 专用的 DxfLayerInfo / 图层映射字段已随旧导入链路删除
+// （导入只走 parseToIR → FioParseResult）。这里只剩：
+//   - ParseResult：NativeParser::parseDocument 的返回值（原生格式不走 IR）；
+//   - WriteResult / ILegacyWriter：导出链路仍在使用。
+// 二者携带 STL 类型，跨越 DLL 边界不安全，因此只在 FileIO.dll 内部及同编译配置的测试中消费。
 // VecAprEntityPtr 别名仍由公开头 IFileParser.h 提供（Main 侧使用），此处直接复用。
 //
 // 本头文件为公共头（Include/FileIO/），供导出类（DxfParser、NativeWriter 等）
@@ -11,7 +14,6 @@
 
 #include "FileIO/IFileParser.h"
 
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -23,18 +25,6 @@ namespace Eg
 
 namespace Fio
 {
-    /// DXF 图层定义信息（Legacy 内部 API）
-    struct DxfLayerInfo
-    {
-        std::string name;  // 图层名称
-        // 图层颜色，0xAARRGGBB。
-        // 口径统一说明：DXF 文件里图层色是 ACI 索引（组码 62）或真彩色（组码 420），
-        // 二者的换算属于 DXF 格式知识，一律由 DxfParser 在产出本结构时完成，
-        // 消费方（FileImporter → ParsedLayer::color）直接当 ARGB 用，不再二次解释。
-        uint32_t color{ 0xFF000000 };
-        bool visible{ true };  // 是否可见
-    };
-
     /// Legacy 解析结果结构体（仅 DLL 内部使用）
     struct ParseResult
     {
@@ -42,31 +32,24 @@ namespace Fio
         std::string errorMessage;
         std::vector<std::string> warnings;
 
-        /// DXF 图层定义（仅 DXF 导入时填充）
-        std::vector<DxfLayerInfo> dxfLayers;
-        /// 图元索引 -> DXF 图层名 映射（仅 DXF 导入时填充）
-        std::map<size_t, std::string> entityLayerMap;
-        /// 图元索引 -> DXF 颜色索引 映射（仅 DXF 导入时填充）
-        std::map<size_t, int> entityColorMap;
-
         static ParseResult ok()
         {
-            return { true, {}, {}, {}, {}, {} };
+            return { true, {}, {} };
         }
 
         static ParseResult ok(const std::vector<std::string>& warns)
         {
-            return { true, {}, warns, {}, {}, {} };
+            return { true, {}, warns };
         }
 
         static ParseResult fail(const std::string& msg)
         {
-            return { false, msg, {}, {}, {}, {} };
+            return { false, msg, {} };
         }
 
         static ParseResult fail(const std::string& msg, const std::vector<std::string>& warns)
         {
-            return { false, msg, warns, {}, {}, {} };
+            return { false, msg, warns };
         }
     };
 
@@ -85,14 +68,6 @@ namespace Fio
         {
             return { false, msg };
         }
-    };
-
-    /// Legacy 解析接口（仅 DLL 内部使用）
-    class ILegacyParser
-    {
-    public:
-        virtual ~ILegacyParser() = default;
-        virtual ParseResult parse(const char* filePath, VecAprEntityPtr& outEntities) = 0;
     };
 
     /// Legacy 写入接口（仅 DLL 内部使用）

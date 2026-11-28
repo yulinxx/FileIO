@@ -77,39 +77,6 @@ namespace Fio
     }
 
     // ----
-    // ---- ILegacyParser 接口 ----
-    //
-    // 仅返回 2D 图元，适用于不区分 2D/3D 的调用方。
-    // 3D 场景使用 parseDocument() 获取完整 AprDocument。
-    // ----
-
-    ParseResult NativeParser::parse(const char* filePath, VecAprEntityPtr& outEntities)
-    {
-        APR_INFOF("[NativeParser] parse(): path=%s, format=%d",
-            filePath ? filePath : "(null)",
-            static_cast<int>(m_impl->targetFormat));
-
-        AprDocument doc;
-        auto result = parseDocument(filePath, doc);
-
-        if (!result.success)
-        {
-            return result;
-        }
-
-        // 将 AprDocument 中的图元移动到 outEntities
-        auto& docData = syDocumentData(doc);
-        outEntities.reserve(docData.entities.size());
-        for (auto& entity : docData.entities)
-        {
-            outEntities.push_back(std::move(entity));
-        }
-
-        APR_INFOF("[NativeParser] parse(): extracted %zu 2D entities", outEntities.size());
-        return result;
-    }
-
-    // ----
     // ---- 完整文档读取（推荐路径） ----
     //
     // 支持同时读取 2D 图元和 3D 网格。

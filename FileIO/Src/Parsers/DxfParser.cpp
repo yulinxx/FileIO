@@ -10,14 +10,6 @@
 
 #include "Log/AprLogger.h"
 
-#include "Engine2D/AprEntity/AprLine.h"
-#include "Engine2D/AprEntity/AprArc.h"
-#include "Engine2D/AprEntity/AprCircle.h"
-#include "Engine2D/AprEntity/AprEllipse.h"
-#include "Engine2D/AprEntity/AprPoint.h"
-#include "Engine2D/AprEntity/AprPolygon.h"
-#include "Engine2D/AprEntity/AprNurbs.h"
-#include "Engine2D/AprEntity/AprText.h"
 #include "Ut/Vec.h"
 
 #include "drw_interface.h"
@@ -25,6 +17,7 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -33,8 +26,11 @@
 #include <memory>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <sstream>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace Fio
 {
@@ -85,7 +81,7 @@ namespace Fio
 
     // 把 libdxfrw 的结构化失败诊断拼成可读后缀。
     //
-    // 旧实现只报 "Failed to read DXF file"，调用方（FileImporter.Open）拿到后无法区分：
+    // 旧实现只报 "Failed to read DXF file"，调用方拿到后无法区分：
     //   - 文档结构与声明的 $ACADVER 不匹配（例如把 R12 形状的内容谎报成 AC1021）；
     //   - 编码/代码页不支持导致记录错位；
     //   - 真正的语法损坏。
@@ -176,6 +172,24 @@ namespace Fio
     }
 
     // 将 0-255 RGB 打包为 0xAARRGGBB（与 Ut::Color / EntityInfo.color 约定一致）
+    // 不依赖 M_PI：它在 MSVC 上要求先定义 _USE_MATH_DEFINES，受包含顺序影响
+    constexpr double kDxfDegToRad = 3.14159265358979323846 / 180.0;
+
+    // DXF 图层名大小写不敏感（AutoCAD 里 "Wall" 与 "WALL" 是同一层）。
+    // 只折叠 ASCII 字母：中文等多字节名字节 >= 0x80，不受影响。
+    static std::string dxfLayerKey(const std::string& name)
+    {
+        std::string key(name);
+        for (char& ch : key)
+        {
+            if (ch >= 'A' && ch <= 'Z')
+            {
+                ch = static_cast<char>(ch - 'A' + 'a');
+            }
+        }
+        return key;
+    }
+
     static uint32_t packRgb255(uint8_t r, uint8_t g, uint8_t b)
     {
         return 0xFF000000u | (static_cast<uint32_t>(r) << 16) | (static_cast<uint32_t>(g) << 8) |
@@ -248,7 +262,8 @@ namespace Fio
         // BYLAYER(256) / BYBLOCK(0)：用图层颜色；未知图层回退为未指定
         if (e.color == 256 || e.color == 0)
         {
-            auto it = layerColors.find(e.layer);
+            // 色表以 dxfLayerKey() 为键（图层名大小写不敏感）
+            auto it = layerColors.find(dxfLayerKey(e.layer));
             return it != layerColors.end() ? it->second : 0u;
         }
         return aciToArgb(e.color);
@@ -365,460 +380,6 @@ namespace Fio
     // 这里只做参数搬运，不在导入期细分成折线：顶点 + bulge 一起写进中立 IR，
     // 由 Engine 的 AprPolygon 在渲染/查询时按当前缩放自适应重采样。
     // 这样放大多少倍，圆弧就有多精细，不会像导入期烘焙那样在极端放大下露出折线。
-
-    class DxfConverter : public DRW_Interface
-    {
-    public:
-        DxfConverter(VecAprEntityPtr& outEntities, std::vector<std::string>& warnings)
-            : m_outEntities(outEntities)
-            , m_warnings(warnings)
-        {
-        }
-
-        void addHeader(const DRW_Header*) override {}
-
-        void addLType(const DRW_LType&) override {}
-
-        void addDimStyle(const DRW_Dimstyle&) override {}
-
-        void addVport(const DRW_Vport&) override {}
-
-        void addTextStyle(const DRW_Textstyle&) override {}
-
-        void addAppId(const DRW_AppId&) override {}
-
-        void addBlock(const DRW_Block&) override {}
-
-        void setBlock(const int) override {}
-
-        void endBlock() override {}
-
-        void addRay(const DRW_Ray&) override {}
-
-        void addXline(const DRW_Xline&) override {}
-
-        void addLWPolyline(const DRW_LWPolyline& data) override
-        {
-            if (data.vertlist.empty())
-            {
-                warnSkip("LWPOLYLINE", "empty vertex list");
-                return;
-            }
-
-            auto syLine = std::make_unique<Eg::AprLine>();
-            int skippedVerts = 0;
-            for (const auto& vert : data.vertlist)
-            {
-                if (!vert)
-                {
-                    continue;
-                }
-
-                Ut::Vec2d p(vert->x, vert->y);
-
-                if (!isFinite2(p))
-                {
-                    ++skippedVerts;
-                    continue;
-                }
-
-                syLine->addPoint(p);
-            }
-
-            if (skippedVerts > 0)
-            {
-                m_warnings.push_back(makeWarning("LWPOLYLINE",
-                    (std::string("skipped ") + std::to_string(skippedVerts) + " non-finite vertex(es)").c_str()));
-            }
-
-            if (syLine->pointRef().size() < 2)
-            {
-                warnSkip("LWPOLYLINE", "less than 2 valid vertices");
-                return;
-            }
-
-            syLine->basePoint = syLine->pointRef().front();
-            syLine->bClosed = (data.flags & 1) != 0;
-            applyEntityStyle(syLine.get(), data);
-            m_outEntities.push_back(std::move(syLine));
-        }
-
-        void addSpline(const DRW_Spline* data) override
-        {
-            if (!data || data->controllist.empty())
-            {
-                warnSkip("SPLINE", "empty control points");
-                return;
-            }
-
-            auto sySpline = std::make_unique<Eg::AprNurbs>();
-            sySpline->nDegree = data->degree;
-            sySpline->setKnotVector(data->knotslist);
-            sySpline->setWeightVector(data->weightlist);
-
-            int skippedCtrlPts = 0;
-            for (const auto& cp : data->controllist)
-            {
-                if (!cp)
-                {
-                    continue;
-                }
-
-                Ut::Vec2d p(cp->x, cp->y);
-                if (!isFinite2(p))
-                {
-                    ++skippedCtrlPts;
-                    continue;
-                }
-
-                sySpline->addControlPoint(p);
-            }
-
-            if (skippedCtrlPts > 0)
-            {
-                m_warnings.push_back(makeWarning("SPLINE",
-                    (std::string("skipped ") + std::to_string(skippedCtrlPts) + " non-finite control point(s)").c_str()));
-            }
-
-            if (sySpline->controlPointCount() == 0)
-            {
-                warnSkip("SPLINE", "no valid control points");
-                return;
-            }
-
-            for (double k : sySpline->knotRef())
-            {
-                if (!isFiniteScalar(k))
-                {
-                    warnSkip("SPLINE", "non-finite knot value");
-                    return;
-                }
-            }
-
-            for (double w : sySpline->weightRef())
-            {
-                if (!isFiniteScalar(w) || w <= 0.0)
-                {
-                    warnSkip("SPLINE", "invalid weight value");
-                    return;
-                }
-            }
-
-            sySpline->basePoint = sySpline->controlPointAt(0);
-            applyEntityStyle(sySpline.get(), *data);
-            m_outEntities.push_back(std::move(sySpline));
-        }
-
-        void addKnot(const DRW_Entity&) override {}
-
-        void addInsert(const DRW_Insert&) override {}
-
-        void addTrace(const DRW_Trace&) override {}
-
-        void add3dFace(const DRW_3Dface&) override {}
-
-        void addSolid(const DRW_Solid&) override {}
-
-        void addMText(const DRW_MText& data) override
-        {
-            Ut::Vec2d p(data.basePoint.x, data.basePoint.y);
-
-            if (!isFinite2(p) || !isFiniteScalar(data.height))
-            {
-                warnSkip("MTEXT", "invalid position or height");
-                return;
-            }
-
-            auto syText = std::make_unique<Eg::AprText>();
-            syText->basePoint = p;
-            syText->dHeight = data.height;
-            syText->setText(data.text.c_str());
-            syText->dRotation = data.angle * M_PI / 180.0;
-            applyEntityStyle(syText.get(), data);
-            m_outEntities.push_back(std::move(syText));
-        }
-
-        void addDimAlign(const DRW_DimAligned*) override {}
-
-        void addDimLinear(const DRW_DimLinear*) override {}
-
-        void addDimRadial(const DRW_DimRadial*) override {}
-
-        void addDimDiametric(const DRW_DimDiametric*) override {}
-
-        void addDimAngular(const DRW_DimAngular*) override {}
-
-        void addDimAngular3P(const DRW_DimAngular3p*) override {}
-
-        void addDimOrdinate(const DRW_DimOrdinate*) override {}
-
-        void addLeader(const DRW_Leader*) override {}
-
-        void addHatch(const DRW_Hatch*) override {}
-
-        void addViewport(const DRW_Viewport&) override {}
-
-        void addImage(const DRW_Image*) override {}
-
-        void linkImage(const DRW_ImageDef*) override {}
-
-        void addComment(const char*) override {}
-
-        void addPlotSettings(const DRW_PlotSettings*) override {}
-
-        void writeHeader(DRW_Header&) override {}
-
-        void writeBlocks() override {}
-
-        void writeBlockRecords() override {}
-
-        void writeEntities() override {}
-
-        void writeLTypes() override {}
-
-        void writeLayers() override {}
-
-        void writeTextstyles() override {}
-
-        void writeVports() override {}
-
-        void writeDimstyles() override {}
-
-        void writeObjects() override {}
-
-        void writeAppId() override {}
-
-        void addLayer(const DRW_Layer& layer) override
-        {
-            m_layerDefs.push_back(layer);
-
-            // 记录图层颜色，供 BYLAYER 图元解析（与 parseToIR 中 IrLayerInfo 的颜色口径共用同一函数）。
-            // 只在解析成功时写入：色号非法的图层不进色表，resolveDxfColor 查不到即返回
-            // 0（未指定），交由渲染层回退默认色，避免把兜底色当成图层真实颜色。
-            if (const uint32_t color = resolveLayerColor(layer); color != 0u)
-            {
-                m_layerColorMap[layer.name] = color;
-            }
-        }
-
-        void addPoint(const DRW_Point& point) override
-        {
-            Ut::Vec2d p(point.basePoint.x, point.basePoint.y);
-
-            if (!isFinite2(p))
-            {
-                warnSkip("POINT", "non-finite position");
-                return;
-            }
-
-            auto syPoint = std::make_unique<Eg::AprPoint>();
-            syPoint->basePoint = p;
-            applyEntityStyle(syPoint.get(), point);
-            m_outEntities.push_back(std::move(syPoint));
-        }
-
-        void addLine(const DRW_Line& line) override
-        {
-            Ut::Vec2d p0(line.basePoint.x, line.basePoint.y);
-            Ut::Vec2d p1(line.secPoint.x, line.secPoint.y);
-
-            if (!isFinite2(p0) || !isFinite2(p1))
-            {
-                warnSkip("LINE", "non-finite endpoint");
-                return;
-            }
-
-            auto syLine = std::make_unique<Eg::AprLine>();
-            syLine->addPoint(p0);
-            syLine->addPoint(p1);
-            syLine->basePoint = syLine->pointRef().front();
-            applyEntityStyle(syLine.get(), line);
-            m_outEntities.push_back(std::move(syLine));
-        }
-
-        void addCircle(const DRW_Circle& circle) override
-        {
-            Ut::Vec2d c(circle.basePoint.x, circle.basePoint.y);
-            double r = circle.radious;
-
-            if (!isFinite2(c) || !isPositiveFinite(r))
-            {
-                warnSkip("CIRCLE", "invalid center or radius");
-                return;
-            }
-
-            auto syCircle = std::make_unique<Eg::AprCircle>();
-            syCircle->basePoint = c;
-            syCircle->dRadius = r;
-            applyEntityStyle(syCircle.get(), circle);
-            m_outEntities.push_back(std::move(syCircle));
-        }
-
-        void addArc(const DRW_Arc& arc) override
-        {
-            Ut::Vec2d c(arc.basePoint.x, arc.basePoint.y);
-            double r = arc.radious;
-
-            if (!isFinite2(c) || !isPositiveFinite(r) || !isFiniteScalar(arc.staangle) || !isFiniteScalar(arc.endangle))
-            {
-                warnSkip("ARC", "invalid center, radius, or angle");
-                return;
-            }
-
-            auto syArc = std::make_unique<Eg::AprArc>();
-            syArc->basePoint = c;
-            syArc->dRadius = r;
-            syArc->dStartAngle = arc.staangle;
-            syArc->dEndAngle = arc.endangle;
-            applyEntityStyle(syArc.get(), arc);
-            m_outEntities.push_back(std::move(syArc));
-        }
-
-        void addEllipse(const DRW_Ellipse& ellipse) override
-        {
-            Ut::Vec2d c(ellipse.basePoint.x, ellipse.basePoint.y);
-
-            double majorLen =
-                std::sqrt(ellipse.secPoint.x * ellipse.secPoint.x + ellipse.secPoint.y * ellipse.secPoint.y);
-            double ratio = ellipse.ratio;
-            double rotation = std::atan2(ellipse.secPoint.y, ellipse.secPoint.x);
-
-            if (!isFinite2(c) || !isFiniteScalar(ellipse.secPoint.x) || !isFiniteScalar(ellipse.secPoint.y) ||
-                !isPositiveFinite(majorLen) || !isFiniteScalar(ratio) || ratio <= 0.0 ||
-                !isFiniteScalar(ellipse.staparam) || !isFiniteScalar(ellipse.endparam) || !isFiniteScalar(rotation))
-            {
-                warnSkip("ELLIPSE", "invalid geometry");
-                return;
-            }
-
-            auto syEllipse = std::make_unique<Eg::AprEllipse>();
-            syEllipse->basePoint = c;
-            syEllipse->dRadiusX = majorLen;
-            syEllipse->dRadiusY = majorLen * ratio;
-            syEllipse->dRotation = rotation;
-            syEllipse->dStartAngle = ellipse.staparam;
-            syEllipse->dEndAngle = ellipse.endparam;
-            applyEntityStyle(syEllipse.get(), ellipse);
-            m_outEntities.push_back(std::move(syEllipse));
-        }
-
-        void addPolyline(const DRW_Polyline& polyline) override
-        {
-            if (polyline.vertlist.empty())
-            {
-                warnSkip("POLYLINE", "empty vertex list");
-                return;
-            }
-
-            // 跳过 3D 多边形网格 / 多面网格（flags 的 16/64 位）：它们不是 2D 轮廓，
-            // 若按顶点顺序连成一条线会产生大量多余线段。
-            if ((polyline.flags & 16) != 0 || (polyline.flags & 64) != 0)
-            {
-                warnSkip("POLYLINE", "3D mesh / polyface mesh, not drawn as 2D line");
-                return;
-            }
-
-            auto syLine = std::make_unique<Eg::AprLine>();
-            int skippedVerts = 0;
-            for (const auto& vert : polyline.vertlist)
-            {
-                if (!vert)
-                {
-                    continue;
-                }
-
-                Ut::Vec2d p(vert->basePoint.x, vert->basePoint.y);
-                if (!isFinite2(p))
-                {
-                    ++skippedVerts;
-                    continue;
-                }
-
-                syLine->addPoint(p);
-            }
-
-            if (skippedVerts > 0)
-            {
-                m_warnings.push_back(makeWarning("POLYLINE",
-                    (std::string("skipped ") + std::to_string(skippedVerts) + " non-finite vertex(es)").c_str()));
-            }
-
-            if (syLine->pointRef().size() < 2)
-            {
-                warnSkip("POLYLINE", "less than 2 valid vertices");
-                return;
-            }
-
-            syLine->basePoint = syLine->pointRef().front();
-            syLine->bClosed = (polyline.flags & 1) != 0;
-            applyEntityStyle(syLine.get(), polyline);
-            m_outEntities.push_back(std::move(syLine));
-        }
-
-        void addText(const DRW_Text& text) override
-        {
-            Ut::Vec2d p(text.basePoint.x, text.basePoint.y);
-
-            if (!isFinite2(p) || !isFiniteScalar(text.height))
-            {
-                warnSkip("TEXT", "invalid position or height");
-                return;
-            }
-
-            auto syText = std::make_unique<Eg::AprText>();
-            syText->basePoint = p;
-            syText->dHeight = text.height;
-            syText->setText(text.text.c_str());
-            syText->dRotation = text.angle * M_PI / 180.0;
-            applyEntityStyle(syText.get(), text);
-            m_outEntities.push_back(std::move(syText));
-        }
-
-        const std::vector<DRW_Layer>& getLayerDefs() const
-        {
-            return m_layerDefs;
-        }
-
-        const std::map<size_t, std::string>& getEntityLayerMap() const
-        {
-            return m_entityLayerMap;
-        }
-
-        const std::map<size_t, int>& getEntityColorMap() const
-        {
-            return m_entityColorMap;
-        }
-
-    private:
-        void warnSkip(const char* entityName, const char* reason)
-        {
-            m_warnings.push_back(makeWarning(entityName, reason));
-        }
-
-        void applyEntityStyle(Eg::AprEntity* entity, const DRW_Entity& drwEntity)
-        {
-            (void)entity;
-            size_t idx = m_outEntities.size();
-
-            if (!drwEntity.layer.empty())
-            {
-                m_entityLayerMap[idx] = drwEntity.layer;
-            }
-
-            if (drwEntity.color >= 0 && drwEntity.color != 256)
-            {
-                m_entityColorMap[idx] = drwEntity.color;
-            }
-        }
-
-    private:
-        VecAprEntityPtr& m_outEntities;
-        std::vector<std::string>& m_warnings;
-        std::vector<DRW_Layer> m_layerDefs;
-        std::map<std::string, uint32_t> m_layerColorMap;
-        std::map<size_t, std::string> m_entityLayerMap;
-        std::map<size_t, int> m_entityColorMap;
-    };
 
     class DxfIrConverter : public DRW_Interface
     {
@@ -938,6 +499,13 @@ namespace Fio
             // INSERT 的有效色只用于块内 BYBLOCK 图元继承：这里把 BYLAYER 解析成
             // 具体的图层色，因为继承实体可能位于别的图层，不能简单标记随层
             ref.color = resolveDxfColor(insert, m_layerColorMap);
+            // 块内的嵌套引用若自身在图层 "0" / 颜色 BYBLOCK，实例化时还要随外层 INSERT 走
+            // （见 instantiateBlock），这里只记下原始标记，外层是谁要到展开时才知道
+            ref.layerFromParent = (insert.layer == "0" || insert.layer.empty());
+            ref.colorFromParent = (insert.color == 0 && insert.color24 < 0);
+            // INSERT 的插入点与旋转角记在 OCS 里。挤出方向为 -Z（AutoCAD 里镜像过的块引用）时
+            // 不换算，整块会落到镜像位置、左右颠倒
+            ref.ocs = ocsToWcsXform(insert.extPoint);
 
             if (m_currentBlock != nullptr)
             {
@@ -1065,8 +633,10 @@ namespace Fio
             const uint32_t color = resolveLayerColor(layer);
             if (color != 0u)
             {
-                m_layerColorMap[layer.name] = color;
+                m_layerColorMap[dxfLayerKey(layer.name)] = color;
             }
+            // 记下 TABLES 段里的原始拼写：图元引用同一图层但大小写不同时，归到这一层
+            m_layerCanonical.emplace(dxfLayerKey(layer.name), layer.name);
 
             // DXF 的 TABLES 段一定在 BLOCKS/ENTITIES 之前，所以图层在图元之前就全部登记完毕，
             // 可以在图元产出的当场解析 layerSourceId，不再需要「先记图层名、读完再回填」的二次遍历。
@@ -1172,7 +742,18 @@ namespace Fio
             info.ellipse.rot = rotation;
             info.ellipse.sa = ellipse.staparam;
             info.ellipse.ea = ellipse.endparam;
-            emit(info, ellipse, &ellipse.extPoint);
+            // ELLIPSE 与 CIRCLE/ARC 不同：圆心(10)与长轴端点(11)在 DXF 里本来就是 WCS 坐标，
+            // 不能再做 OCS→WCS（否则 -Z 挤出的椭圆会被二次镜像到对侧）。
+            // 挤出方向只决定参数走向：短轴 = N × 长轴，N 朝 -Z 时短轴指向反侧，
+            // 参数 t 处的点等于标准椭圆参数 -t 处的点。把起止参数取负并互换，
+            // 维持 IR「从 sa 逆时针到 ea」的约定。斜置平面按 XY 正投影近似，与 OCS 换算口径一致。
+            if (ellipse.extPoint.z < 0.0)
+            {
+                const double sa = info.ellipse.sa;
+                info.ellipse.sa = -info.ellipse.ea;
+                info.ellipse.ea = -sa;
+            }
+            emit(info, ellipse);
         }
 
         void addText(const DRW_Text& text) override
@@ -1189,7 +770,7 @@ namespace Fio
             info.text.x = p.x();
             info.text.y = p.y();
             info.text.h = text.height;
-            info.text.a = text.angle * M_PI / 180.0;
+            info.text.a = text.angle * kDxfDegToRad;
 
             std::strncpy(info.text.text, text.text.c_str(), sizeof(info.text.text) - 1);
             info.text.text[sizeof(info.text.text) - 1] = '\0';
@@ -1210,10 +791,11 @@ namespace Fio
             info.text.x = p.x();
             info.text.y = p.y();
             info.text.h = data.height;
-            info.text.a = data.angle * M_PI / 180.0;
+            info.text.a = data.angle * kDxfDegToRad;
             std::strncpy(info.text.text, data.text.c_str(), sizeof(info.text.text) - 1);
             info.text.text[sizeof(info.text.text) - 1] = '\0';
-            emit(info, data, &data.extPoint);
+            // MTEXT 的插入点(10)与 X 轴方向(11)是 WCS 坐标（TEXT 才是 OCS），不做 OCS 换算
+            emit(info, data);
         }
 
         void addLWPolyline(const DRW_LWPolyline& data) override
@@ -1299,6 +881,13 @@ namespace Fio
             {
                 const auto& vert = polyline.vertlist[i];
                 if (!vert)
+                {
+                    continue;
+                }
+                // 样条拟合多段线（POLYLINE flags 位值 4）里，VERTEX flags 位值 16 是「样条控制框」顶点：
+                // 只供编辑，不在曲线上，实际曲线由拟合生成的顶点（flags 8）组成。
+                // 把控制框连进轮廓会在曲线外多出一圈折线。
+                if ((polyline.flags & 4) != 0 && (vert->flags & 16) != 0)
                 {
                     continue;
                 }
@@ -1495,6 +1084,9 @@ namespace Fio
             double colspace = 0.0, rowspace = 0.0;
             uint32_t layerSourceId = 0;
             uint32_t color = 0;
+            IrXform ocs;                   // 插入点所在 OCS → WCS（单位矩阵 = 挤出方向 +Z）
+            bool layerFromParent = false;  // 引用自身在图层 "0"：嵌套时随外层引用的图层
+            bool colorFromParent = false;  // 引用自身颜色 BYBLOCK：嵌套时随外层引用的颜色
         };
 
         struct BlockDef
@@ -1530,10 +1122,16 @@ namespace Fio
         // 补登记一个默认色图层，而不是返回 0 让实体静默塌到下游默认图层。
         uint32_t resolveLayerSourceId(const std::string& layerName)
         {
-            uint32_t id = m_pub.findLayer(layerName);
-            if (id == 0u && !layerName.empty())
+            // 先按不区分大小写的键找回 TABLES 段登记的原名，再按原名查 IR 图层。
+            // 否则图元写成另一种大小写（"wall" vs 表里的 "WALL"）时，会被补登记成一个
+            // 默认黑色、不带源可见性的新图层，BYLAYER 颜色和关闭/冻结状态全丢。
+            const auto canon = m_layerCanonical.find(dxfLayerKey(layerName));
+            const std::string& name = (canon != m_layerCanonical.end()) ? canon->second : layerName;
+            uint32_t id = m_pub.findLayer(name);
+            if (id == 0u && !name.empty())
             {
-                id = m_pub.addLayer(layerName, 0xFF000000u, true);
+                id = m_pub.addLayer(name, 0xFF000000u, true);
+                m_layerCanonical.emplace(dxfLayerKey(name), name);
             }
             return id;
         }
@@ -1789,7 +1387,8 @@ namespace Fio
                     const IrXform local = IrXform::translate(-def.baseX, -def.baseY)
                                               .then(IrXform::scale(ref.sx, ref.sy))
                                               .then(rot)
-                                              .then(IrXform::translate(ref.x + ox, ref.y + oy));
+                                              .then(IrXform::translate(ref.x + ox, ref.y + oy))
+                                              .then(ref.ocs);
 
                     // 嵌套时插入点写在父块坐标系里，因此本层变换要先做、再叠父层变换
                     instantiateBlock(def, ref, local.then(parentXf), refGroupId, depth);
@@ -1850,14 +1449,26 @@ namespace Fio
 
             for (const InsertRef& nested : def.inserts)
             {
-                expandInsert(nested, xf, refGroupId, depth + 1);
+                // 「图层 0 / BYBLOCK 随引用方」的规则对嵌套引用同样成立：块里的 INSERT 若在图层 "0"，
+                // 它展开出的图层 "0" 图元要落到外层 INSERT 的图层，而不是停在图层 "0"。
+                InsertRef effective = nested;
+                if (effective.layerFromParent && ref.layerSourceId != 0u)
+                {
+                    effective.layerSourceId = ref.layerSourceId;
+                }
+                if (effective.colorFromParent && ref.color != 0u)
+                {
+                    effective.color = ref.color;
+                }
+                expandInsert(effective, xf, refGroupId, depth + 1);
             }
         }
 
     private:
         IrPublisher& m_pub;
         std::vector<std::string>& m_warnings;
-        std::map<std::string, uint32_t> m_layerColorMap;
+        std::map<std::string, uint32_t> m_layerColorMap;       // dxfLayerKey(图层名) → ARGB
+        std::map<std::string, std::string> m_layerCanonical;  // dxfLayerKey(图层名) → TABLES 段原始拼写
         std::string m_sourceUnit;  // 来自 $INSUNITS，空串 = 文件未声明
 
         /// 解析进度（可空）。libdxfrw 不透出读取位置、事前也无法得知图元总数，
@@ -2262,6 +1873,7 @@ namespace Fio
     FioParseResult DxfParser::parseToIRImpl(const char* filePath, ParseProgressCallback onProgress, void* progressCtx)
     {
         APR_INFOF("[DxfParser] parseToIR START: filePath=%s", filePath ? filePath : "(null path)");
+        setLastError(std::string());
         const auto startTime = std::chrono::steady_clock::now();
 
         // 图元 / 图层 / 群组 / 扩展数据的缓冲区统一由 IrPublisher 持有（每线程一份），
@@ -2275,6 +1887,7 @@ namespace Fio
         if (!readFileBytes(filePath, content))
         {
             APR_ERRORF("[DxfParser] parseToIR: Cannot open file: %s", filePath);
+            setLastError(std::string("Cannot open file: ") + (filePath ? filePath : "(null path)"));
             return FioParseResult{};
         }
         sanitizeDxfBytes(content);
@@ -2284,6 +1897,7 @@ namespace Fio
         if (!tempCopy.isValid())
         {
             APR_ERRORF("[DxfParser] parseToIR: Temp file copy failed: %s", tempCopy.error().c_str());
+            setLastError(tempCopy.error());
             return FioParseResult{};
         }
 
@@ -2298,6 +1912,8 @@ namespace Fio
                 const std::string detail =
                     describeReadFailure(reader.getLastDiagnostic()) + describeDeclaredEncoding(content);
                 APR_ERRORF("[DxfParser] parseToIR: libdxfrw read failed: %s%s", filePath, detail.c_str());
+                // 结构化原因（cause=... / ACADVER=... / 代码页）要带给调用方，用户才知道是版本还是编码问题
+                setLastError(std::string("Failed to read DXF file: ") + filePath + detail);
                 return FioParseResult{};
             }
 
@@ -2340,87 +1956,27 @@ namespace Fio
         catch (const std::exception& ex)
         {
             APR_CRITICALF("[DxfParser] parseToIR exception: %s - %s", filePath, ex.what());
+            setLastError(std::string("Exception during DXF parsing: ") + ex.what());
             return FioParseResult{};
         }
         catch (...)
         {
             APR_CRITICALF("[DxfParser] parseToIR unknown exception: %s", filePath);
+            setLastError("Unknown exception during DXF parsing");
             return FioParseResult{};
         }
     }
 
-    ParseResult DxfParser::parse(const char* filePath, VecAprEntityPtr& outEntities)
+    const char* DxfParser::lastError() const
     {
-        APR_INFOF("[DxfParser] parse START: filePath=%s", filePath);
-        std::vector<std::string> warnings;
+        return m_lastError;
+    }
 
-        std::string content;
-        if (!readFileBytes(filePath, content))
-        {
-            APR_ERRORF("[DxfParser] parse: Cannot open file: %s", filePath);
-            return ParseResult::fail(std::string("Cannot open file: ") + filePath);
-        }
-        sanitizeDxfBytes(content);
-        dropDegenerateSplines(content, warnings);
-
-        TempFileCopy tempCopy(content, filePath, "dxf");
-
-        if (!tempCopy.isValid())
-        {
-            APR_ERRORF("[DxfParser] Temp file copy failed: %s", tempCopy.error().c_str());
-            return ParseResult::fail(tempCopy.error());
-        }
-
-        try
-        {
-            dxfRW reader(tempCopy.path().c_str());
-
-            DxfConverter converter(outEntities, warnings);
-
-            bool readResult = reader.read(&converter, false);
-
-            if (!readResult)
-            {
-                const std::string detail =
-                    describeReadFailure(reader.getLastDiagnostic()) + describeDeclaredEncoding(content);
-                APR_ERRORF("[DxfParser] libdxfrw read failed: %s%s", filePath, detail.c_str());
-                return ParseResult::fail(std::string("Failed to read DXF file: ") + filePath + detail);
-            }
-
-            size_t entityCount = outEntities.size();
-            size_t layerCount = converter.getLayerDefs().size();
-
-            ParseResult result = ParseResult::ok();
-            result.warnings = warnings;
-
-            for (const auto& dl : converter.getLayerDefs())
-            {
-                DxfLayerInfo info;
-                info.name = dl.name;
-                // 与 IR 路径完全同口径：ACI/真彩色的换算在解析器内完成，对外一律 ARGB；
-                // 解析失败时补不透明黑，保证消费方（FileImporter → ParsedLayer）拿到确定值。
-                const uint32_t legacyLayerColor = resolveLayerColor(dl);
-                info.color = legacyLayerColor != 0u ? legacyLayerColor : 0xFF000000u;
-                info.visible = layerIsVisible(dl);
-                result.dxfLayers.push_back(info);
-            }
-
-            result.entityLayerMap = converter.getEntityLayerMap();
-            result.entityColorMap = converter.getEntityColorMap();
-
-            APR_INFOF("[DxfParser] parse END: success, entities=%zu, layers=%zu", entityCount, layerCount);
-            return result;
-        }
-        catch (const std::exception& ex)
-        {
-            APR_CRITICALF("[DxfParser] Parse exception: %s - %s", filePath, ex.what());
-            return ParseResult::fail(std::string("Exception during DXF parsing: ") + ex.what(), warnings);
-        }
-        catch (...)
-        {
-            APR_CRITICALF("[DxfParser] Parse unknown exception: %s", filePath);
-            return ParseResult::fail(std::string("Unknown exception during DXF parsing"), warnings);
-        }
+    void DxfParser::setLastError(const std::string& message)
+    {
+        const size_t n = std::min(message.size(), sizeof(m_lastError) - 1);
+        std::memcpy(m_lastError, message.data(), n);
+        m_lastError[n] = '\0';
     }
 }  // namespace Fio
 

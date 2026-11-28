@@ -11,6 +11,7 @@
 #include <gtest/gtest.h>
 
 #include "DxfTestUtils.h"
+#include "FileIO/FileIOManager.h"
 #include "FileIO/Parsers/DxfParser.h"
 #include "FileIO/Writers/DxfFileWriter.h"
 
@@ -252,13 +253,20 @@ TEST(DxfEncodingRoundTripTest, ReadFailureErrorPointsToDeclaredVersion)
     ASSERT_FALSE(path.empty());
 
     Fio::DxfParser parser;
-    Fio::VecAprEntityPtr out;
-    const Fio::ParseResult r = parser.parse(path.c_str(), out);
-    EXPECT_FALSE(r.success);
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    EXPECT_EQ(r.entityCount, 0u);
 
     // 失败信息要带结构化原因，并透出文件自己声明的版本/代码页
-    EXPECT_NE(r.errorMessage.find("cause="), std::string::npos) << r.errorMessage;
-    EXPECT_NE(r.errorMessage.find("ACADVER=AC1021"), std::string::npos) << r.errorMessage;
+    const std::string err = parser.lastError() ? parser.lastError() : "";
+    EXPECT_NE(err.find("cause="), std::string::npos) << err;
+    EXPECT_NE(err.find("ACADVER=AC1021"), std::string::npos) << err;
+
+    // 经 FileIOManager 导入时，同一原因必须写进 errorBuffer（用户看到的就是这句）
+    Fio::FileIOManager mgr;
+    Fio::FioParseResult ir;
+    char buf[1024] = {};
+    EXPECT_FALSE(mgr.importToIR(path.c_str(), Fio::FileFormat::DXF, &ir, buf, sizeof(buf)));
+    EXPECT_NE(std::string(buf).find("ACADVER=AC1021"), std::string::npos) << buf;
 
     DxfTest::removeFile(path);
 }

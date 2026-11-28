@@ -87,11 +87,6 @@ namespace
 
 namespace Fio
 {
-    ParseResult UgParser::parse(const char* /*filePath*/, VecAprEntityPtr& /*outEntities*/)
-    {
-        return ParseResult::fail("Use parseToIR() for IGES import. Legacy parse() path is not supported for UG.");
-    }
-
     FioParseResult UgParser::parseToIR(const char* filePath)
     {
         APR_INFOF("[UgParser] parseToIR START: filePath=%s", filePath ? filePath : "");

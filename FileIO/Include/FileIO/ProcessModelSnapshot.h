@@ -37,8 +37,10 @@ namespace Fio
     FILEIO_API bool DeserializeProcessModel(const std::string& bytes, Eg::ProcessModel& model,
         std::string& error);
 
-    /// 取已加载文档里的工艺模型（原生 .apr 的 ProcessModelData）。
-    /// 旧档案/外来格式没有该块时返回 false，out 不被改写。
+    /// 把作业级工艺模型写进待保存的文档（原生 .apr 的 ProcessModelData）。
+    FILEIO_API void WriteProcessModelToDocument(AprDocument& document, const Eg::ProcessModel& model);
+
+    /// 取已加载文档里的工艺模型。文档没有该块（保存时没有模型）时返回 false，out 不被改写。
     FILEIO_API bool ReadProcessModelFromDocument(const AprDocument& document, Eg::ProcessModel& out);
 
 }  // namespace Fio

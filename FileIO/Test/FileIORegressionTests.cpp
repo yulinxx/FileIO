@@ -3,7 +3,7 @@
  * @brief 导入/导出回归测试 — 端到端往返、多格式覆盖、错误处理
  *
  * 测试范围：
- *  - FileImporter 边界情况（空文件、损坏数据、大文件）
+ *  - FileIOManager::importToIR 边界情况（空路径、不存在的文件）
  *  - 文件格式检测
  *  - 序列化 → 反序列化往返（AprSerializer/AprDocument）
  *  - 错误恢复与幂等性
@@ -12,7 +12,6 @@
 #include <gtest/gtest.h>
 
 #include "Engine/AprEntity/AprEntity.h"
-#include "FileIO/FileImporter.h"
 #include "FileIO/FileIOManager.h"
 #include "FileIO/FileFormat.h"
 #include "FileIO/Parsers/UgParser.h"
@@ -77,39 +76,39 @@ TEST(FileIORegressionTest, DetectFormat_LegacyExtensionsRejected)
     }
 }
 
-// ---- FileImporter 空状态行为 ----
+// ---- importToIR 失败路径（替代已删除的 FileImporter 用例）----
 
-TEST(FileIORegressionTest, FileImporter_EmptyStateDefault)
+TEST(FileIORegressionTest, ImportToIR_UnsupportedFormatFails)
 {
-    Fio::FileImporter importer;
-    EXPECT_EQ(importer.LayerCount(), 0);
-    EXPECT_EQ(importer.EntityCount(), 0);
-    EXPECT_NE(importer.LastError(), nullptr);
+    Fio::FileIOManager mgr;
+    Fio::FioParseResult ir;
+    char err[256] = {};
+    EXPECT_FALSE(mgr.importToIR("/nonexistent/path/test.xyz", Fio::FileFormat::Unknown, &ir, err, sizeof(err)));
+    EXPECT_EQ(ir.entityCount, 0u);
+    EXPECT_NE(err[0], '\0');
 }
 
-TEST(FileIORegressionTest, FileImporter_UnsupportedFormat)
+TEST(FileIORegressionTest, ImportToIR_EmptyFilePathFails)
 {
-    Fio::FileImporter importer;
-    bool ok = importer.Open("/nonexistent/path/test.xyz");
-    EXPECT_FALSE(ok);
+    Fio::FileIOManager mgr;
+    Fio::FioParseResult ir;
+    char err[256] = {};
+    EXPECT_FALSE(mgr.importToIR("", Fio::FileFormat::DXF, &ir, err, sizeof(err)));
+    EXPECT_EQ(ir.entityCount, 0u);
 }
 
-TEST(FileIORegressionTest, FileImporter_EmptyFilePath)
+TEST(FileIORegressionTest, ImportToIR_MissingDxfReportsParserReason)
 {
-    Fio::FileImporter importer;
-    bool ok = importer.Open("");
-    EXPECT_FALSE(ok);
-}
+    // 解析器的具体失败原因必须透到 errorBuffer，而不是笼统的「没有图元」
+    Fio::FileIOManager mgr;
+    Fio::FioParseResult ir;
+    char err[512] = {};
+    EXPECT_FALSE(mgr.importToIR("/nonexistent/file1.dxf", Fio::FileFormat::DXF, &ir, err, sizeof(err)));
+    EXPECT_NE(std::string(err).find("Cannot open file"), std::string::npos) << err;
 
-TEST(FileIORegressionTest, FileImporter_ReopenAfterFailure)
-{
-    Fio::FileImporter importer;
-
-    importer.Open("/nonexistent/file1.dxf");
-    EXPECT_EQ(importer.EntityCount(), 0);
-
-    importer.Open("/nonexistent/file2.dxf");
-    EXPECT_EQ(importer.EntityCount(), 0);
+    // 连续失败不残留状态
+    EXPECT_FALSE(mgr.importToIR("/nonexistent/file2.dxf", Fio::FileFormat::DXF, &ir, err, sizeof(err)));
+    EXPECT_EQ(ir.entityCount, 0u);
 }
 
 // ---- 序列化错误处理 ----
@@ -312,41 +311,6 @@ TEST(FileIORegressionTest, CompleteMetadataRoundTrip)
     EXPECT_STREQ(restored.modifiedTime(), "2026-07-30T12:00:00Z");
     EXPECT_STREQ(restored.operatingSystem(), "Windows 11");
     EXPECT_STREQ(restored.description(), "Complete metadata round-trip test document");
-
-    std::remove(tempPath.c_str());
-}
-
-TEST(FileIORegressionTest, HardwareInfoRoundTrip)
-{
-    Fio::AprSerializer serializer;
-    Fio::AprDocument original;
-    Fio::AprHardwareInfo hw;
-    std::strcpy(hw.laserType, "Fiber");
-    std::strcpy(hw.controllerModel, "RDC6445G");
-    hw.maxPower = 150.0;
-    hw.workAreaWidth = 1300.0;
-    hw.workAreaHeight = 900.0;
-    original.setHardware(hw);
-
-    std::string tempPath = "test_hardware_roundtrip.apr";
-    {
-        auto result = serializer.saveToFile(tempPath.c_str(), original);
-        ASSERT_TRUE(result.success) << result.errorMessage;
-    }
-
-    Fio::AprDocument restored;
-    {
-        auto result = serializer.loadFromFile(tempPath.c_str(), restored);
-        ASSERT_TRUE(result.success) << result.errorMessage;
-    }
-
-    Fio::AprHardwareInfo restoredHw;
-    restored.getHardware(restoredHw);
-    EXPECT_STREQ(restoredHw.laserType, "Fiber");
-    EXPECT_STREQ(restoredHw.controllerModel, "RDC6445G");
-    EXPECT_DOUBLE_EQ(restoredHw.maxPower, 150.0);
-    EXPECT_DOUBLE_EQ(restoredHw.workAreaWidth, 1300.0);
-    EXPECT_DOUBLE_EQ(restoredHw.workAreaHeight, 900.0);
 
     std::remove(tempPath.c_str());
 }

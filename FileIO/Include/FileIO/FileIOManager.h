@@ -18,22 +18,17 @@ namespace Fio
      *
      * ABI 安全接口：
      * - 字符串统一使用 const char*（UTF-8）
-     * - 图元集合使用裸指针数组 + 计数（Eg::AprEntity* const* / Eg::AprEntity**）
-     * - 错误消息写入调用方缓冲区；警告经 C 函数指针回调逐条输出
+     * - 导入只输出中立 IR（importToIR → FioParseResult，POD），FileIO 不再实例化 Engine 图元；
+     *   旧的 importFile()（直接产出 Eg::AprEntity 数组）已删除
+     * - 导出图元使用裸指针数组 + 计数（Eg::AprEntity* const*），借用不转移所有权
+     * - 错误消息写入调用方缓冲区
      * - 回调均为 C 函数指针 + void* ctx（不使用 std::function）
-     *
-     * 所有权约定：
-     * - importFile() 成功时 *outEntities 指向 FileIO 新建的裸指针数组，
-     *   调用方取得图元所有权，用 deleteEntities() 释放整个数组；
-     *   若调用方已自行接管图元（如包装进 unique_ptr），仅用 freeEntityArray() 释放数组本身。
-     * - exportFile() 以裸指针数组传入，借用不转移所有权。
      */
     class FILEIO_API FileIOManager
     {
     public:
         using ImportCallback = void (*)(const char* filePath, bool success, void* ctx);
         using ExportCallback = void (*)(const char* filePath, bool success, void* ctx);
-        using WarningCallback = void (*)(const char* warning, void* ctx);
 
         explicit FileIOManager();
         ~FileIOManager();
@@ -56,41 +51,13 @@ namespace Fio
             return m_svgImportFillAsOutline;
         }
 
-        // ---- 导入 ----
-        // 成功返回 true，*outEntities 指向 FileIO 分配的图元数组，*outCount 为个数。
-        // 错误消息写入 errorBuffer（尽力截断 + '\0'）。
-        bool importFile(const char* filePath,
-            FileFormat format,
-            Eg::AprEntity*** outEntities,
-            size_t* outCount,
-            char* errorBuffer,
-            size_t errorBufferSize);
-
-        // 带警告回调与 DXF 图层数输出的导入
-        bool importFile(const char* filePath,
-            FileFormat format,
-            Eg::AprEntity*** outEntities,
-            size_t* outCount,
-            char* errorBuffer,
-            size_t errorBufferSize,
-            WarningCallback warningCb,
-            void* warningCtx,
-            size_t* outLayerCount);
-
-        // 自动检测格式导入
-        bool importFile(const char* filePath,
-            Eg::AprEntity*** outEntities,
-            size_t* outCount,
-            char* errorBuffer,
-            size_t errorBufferSize);
-
         // ---- IR 导入（中立 POD 路径） ----
         // 输出中立 IR（FioParseResult），不实例化 Engine 对象。
         // 调用方通过 FioEntityConverter（Main 层）将 IR 转换为领域对象。
         //
         // 注意：FioParseResult 内的指针指向解析器内部缓冲区，仅在本函数返回后
         // 到下一次同线程解析调用前有效，调用方需立即消费（如立即转换）。
-        // 若解析失败返回 false，错误消息写入 errorBuffer。
+        // 若解析失败返回 false，错误消息写入 errorBuffer（解析器给得出具体原因时用它，见 IFileParser::lastError）。
         // onProgress 非空时，解析器在长循环里按 [0,1] 上报进度；在调用线程同步回调。
         bool importToIR(const char* filePath,
             FileFormat format,
@@ -99,12 +66,6 @@ namespace Fio
             size_t errorBufferSize,
             ParseProgressCallback onProgress = nullptr,
             void* progressCtx = nullptr);
-
-        // 释放 importFile() 产生的图元数组（删除每个图元 + 数组本身）
-        static void deleteEntities(Eg::AprEntity** entities, size_t count);
-
-        // 仅释放数组本身（图元所有权已由调用方接管时使用）
-        static void freeEntityArray(Eg::AprEntity** entities);
 
         // ---- 导出 ----
         // 图元以裸指针数组传入（借用，不转移所有权）。

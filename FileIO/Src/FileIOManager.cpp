@@ -79,170 +79,6 @@ namespace Fio
         m_exportCtx = ctx;
     }
 
-    bool FileIOManager::importFile(const char* filePath,
-        FileFormat format,
-        Eg::AprEntity*** outEntities,
-        size_t* outCount,
-        char* errorBuffer,
-        size_t errorBufferSize)
-    {
-        return importFile(
-            filePath, format, outEntities, outCount, errorBuffer, errorBufferSize, nullptr, nullptr, nullptr);
-    }
-
-    bool FileIOManager::importFile(const char* filePath,
-        FileFormat format,
-        Eg::AprEntity*** outEntities,
-        size_t* outCount,
-        char* errorBuffer,
-        size_t errorBufferSize,
-        WarningCallback warningCb,
-        void* warningCtx,
-        size_t* outLayerCount)
-    {
-        if (outEntities)
-        {
-            *outEntities = nullptr;
-        }
-        if (outCount)
-        {
-            *outCount = 0;
-        }
-        if (outLayerCount)
-        {
-            *outLayerCount = 0;
-        }
-
-        // 文件路径空指针检查
-        if (!filePath || filePath[0] == '\0')
-        {
-            APR_ERROR("[FileIO] importFile: invalid file path (null or empty)");
-            writeError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
-            if (m_importCallback)
-            {
-                m_importCallback(filePath ? filePath : "(null)", false, m_importCtx);
-            }
-            return false;
-        }
-
-        if (format == FileFormat::STEP)
-        {
-            // STEP 导入
-        }
-
-        // 回调仅在操作完成后触发，成功/失败由第二个 bool 参数区分。
-
-        auto& factory = FileParserFactory::instance();
-        if (!factory.hasParser(format))
-        {
-            if (m_importCallback)
-            {
-                m_importCallback(filePath, false, m_importCtx);
-            }
-            writeError(errorBuffer, errorBufferSize, "No parser registered for this format");
-            return false;
-        }
-
-        IFileParser* parser = factory.createParser(format);
-        if (!parser)
-        {
-            if (m_importCallback)
-            {
-                m_importCallback(filePath, false, m_importCtx);
-            }
-            writeError(errorBuffer, errorBufferSize, "Failed to create parser");
-            return false;
-        }
-
-        // Parser 须实现 ILegacyParser 接口以支持当前导入流程。
-        ILegacyParser* legacyParser = dynamic_cast<ILegacyParser*>(parser);
-        if (!legacyParser)
-        {
-            if (m_importCallback)
-            {
-                m_importCallback(filePath, false, m_importCtx);
-            }
-            factory.destroyParser(parser);
-            writeError(errorBuffer, errorBufferSize, "Parser does not support legacy parse interface");
-            return false;
-        }
-
-        VecAprEntityPtr entities;
-        ParseResult result;
-        try
-        {
-            result = legacyParser->parse(filePath, entities);
-        }
-        catch (...)
-        {
-            factory.destroyParser(parser);
-            throw;
-        }
-        factory.destroyParser(parser);
-
-        if (m_importCallback)
-        {
-            m_importCallback(filePath, result.success, m_importCtx);
-        }
-
-        if (!result.success)
-        {
-            writeError(errorBuffer, errorBufferSize, result.errorMessage);
-            return false;
-        }
-
-        if (warningCb)
-        {
-            for (const auto& w : result.warnings)
-            {
-                warningCb(w.c_str(), warningCtx);
-            }
-        }
-        if (outLayerCount)
-        {
-            *outLayerCount = result.dxfLayers.size();
-        }
-
-        // 转移所有权到裸指针数组
-        size_t count = entities.size();
-        auto* arr = new Eg::AprEntity*[count == 0 ? 1 : count];
-        for (size_t i = 0; i < count; ++i)
-        {
-            arr[i] = entities[i].release();
-        }
-
-        if (outEntities)
-        {
-            *outEntities = arr;
-        }
-        if (outCount)
-        {
-            *outCount = count;
-        }
-
-        return true;
-    }
-
-    bool FileIOManager::importFile(
-        const char* filePath, Eg::AprEntity*** outEntities, size_t* outCount, char* errorBuffer, size_t errorBufferSize)
-    {
-        // 文件路径空指针检查
-        if (!filePath || filePath[0] == '\0')
-        {
-            writeError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
-            return false;
-        }
-
-        FileFormat fmt = detectFormat(filePath);
-        if (fmt == FileFormat::Unknown)
-        {
-            writeError(
-                errorBuffer, errorBufferSize, std::string("Unsupported file format: ") + (filePath ? filePath : ""));
-            return false;
-        }
-        return importFile(filePath, fmt, outEntities, outCount, errorBuffer, errorBufferSize);
-    }
-
     bool FileIOManager::importToIR(const char* filePath,
         FileFormat format,
         FioParseResult* outResult,
@@ -325,6 +161,13 @@ namespace Fio
             writeError(errorBuffer, errorBufferSize, "Exception during IR parse");
             return false;
         }
+        // 解析器说得清失败原因时（如 DXF 版本/代码页不匹配）把原因带给调用方，
+        // 而不是统一报「没有图元」。必须在 destroyParser 之前取。
+        std::string parserError;
+        if (const char* detail = parser->lastError(); detail != nullptr && detail[0] != '\0')
+        {
+            parserError = detail;
+        }
         factory.destroyParser(parser);
 
         // parseToIR 返回空结果（entityCount == 0）视为解析失败。
@@ -339,7 +182,9 @@ namespace Fio
                 result.layerCount,
                 result.groupCount,
                 result.warningCount);
-            writeError(errorBuffer, errorBufferSize, "IR parse produced no entities");
+            writeError(errorBuffer,
+                errorBufferSize,
+                parserError.empty() ? std::string("IR parse produced no entities") : parserError);
             return false;
         }
 
@@ -354,24 +199,6 @@ namespace Fio
         }
 
         return true;
-    }
-
-    void FileIOManager::deleteEntities(Eg::AprEntity** entities, size_t count)
-    {
-        if (!entities)
-        {
-            return;
-        }
-        for (size_t i = 0; i < count; ++i)
-        {
-            delete entities[i];
-        }
-        delete[] entities;
-    }
-
-    void FileIOManager::freeEntityArray(Eg::AprEntity** entities)
-    {
-        delete[] entities;
     }
 
     bool FileIOManager::exportFile(const char* filePath,

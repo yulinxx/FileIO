@@ -19,7 +19,7 @@
 #include "FileIO/AprSerializer.h"
 #include "FileIO/AprDocument.h"
 
-// 图元级读写兼容：直接构造 proto 消息验证 mesh_data.name 的读取优先级
+// 图元级读写：直接构造 proto 消息验证反序列化
 #include "AprEntitySerializer.h"
 #include "AprDocument.pb.h"
 
@@ -31,7 +31,7 @@
 #include "Engine2D/AprEntity/AprSmartLine.h"
 #include "Engine3D/AprEntity/AprMeshEntity.h"
 
-// 内部文档数据：测试需要构造带填充色的图层（公开 AprLayerInfo 无 fillColor 字段）
+// 内部文档数据：部分用例直接构造内部图层表
 #include "AprDocumentData.h"
 #include "Ut/Color.h"
 
@@ -81,7 +81,7 @@ TEST(AprSerializerTest, MagicHeaderConstants)
 
 TEST(AprSerializerTest, FileVersion)
 {
-    // 文件版本号必须稳定，跨版本兼容
+    // 文件版本号与常量一致（读端只接受这一个版本）
     EXPECT_EQ(AprSerializer::fileVersion(), AprFileConst::FILE_VERSION);
 }
 
@@ -255,37 +255,6 @@ TEST(AprSerializerTest, SerializeDeserializeWithMetadata)
     EXPECT_STREQ(loadedDoc.description(), "Test document");
 }
 
-TEST(AprSerializerTest, SerializeDeserializeWithHardwareInfo)
-{
-    // 含硬件信息的文档序列化/反序列化闭环
-    AprDocument doc;
-    AprHardwareInfo hw;
-    std::strcpy(hw.laserType, "CO2");
-    std::strcpy(hw.controllerModel, "RDC6445");
-    hw.maxPower = 100.0;
-    hw.workAreaWidth = 1200.0;
-    hw.workAreaHeight = 800.0;
-    doc.setHardware(hw);
-
-    AprSerializer serializer;
-    std::vector<uint8_t> data;
-
-    auto saveResult = serializeDoc(serializer, doc, data);
-    ASSERT_TRUE(saveResult.success) << saveResult.errorMessage;
-
-    AprDocument loadedDoc;
-    auto loadResult = deserializeDoc(serializer, data, loadedDoc);
-    ASSERT_TRUE(loadResult.success) << loadResult.errorMessage;
-
-    AprHardwareInfo loadedHw;
-    loadedDoc.getHardware(loadedHw);
-    EXPECT_STREQ(loadedHw.laserType, "CO2");
-    EXPECT_STREQ(loadedHw.controllerModel, "RDC6445");
-    EXPECT_DOUBLE_EQ(loadedHw.maxPower, 100.0);
-    EXPECT_DOUBLE_EQ(loadedHw.workAreaWidth, 1200.0);
-    EXPECT_DOUBLE_EQ(loadedHw.workAreaHeight, 800.0);
-}
-
 // ==================== SMARTLINE 读写往返 ====================
 
 TEST(AprSerializerTest, SmartLineRoundTrip)
@@ -419,17 +388,11 @@ TEST(AprSerializerTest, AprDocumentClear)
     AprDocument doc;
     doc.addLayer(AprLayerInfo{});
     doc.setAuthor("Test");
-    AprHardwareInfo hw;
-    std::strcpy(hw.laserType, "CO2");
-    doc.setHardware(hw);
 
     doc.clear();
 
     EXPECT_EQ(doc.layerCount(), 0u);
     EXPECT_STREQ(doc.author(), "");
-    AprHardwareInfo clearedHw;
-    doc.getHardware(clearedHw);
-    EXPECT_STREQ(clearedHw.laserType, "");
     EXPECT_FALSE(doc.isValid());
 }
 
@@ -516,37 +479,6 @@ TEST(AprSerializerTest, DocumentWithMultipleLayersRoundTrip)
 
 // ==================== 网格名称读写口径 ====================
 
-TEST(AprEntitySerializerTest, MeshNamePrefersMeshDataName)
-{
-    // 历史存档同时写 mesh_data.name 与公共 name：读取以非空的 mesh_data.name 为准，
-    // 这样只更新过 mesh_data.name 的旧档不会读回公共块里的旧名字。
-    apr::proto::EntityData proto;
-    proto.set_type(apr::proto::ENTITY_MESH);
-    proto.set_id(7);
-    proto.set_name("common_name");
-    proto.mutable_mesh_data()->set_name("mesh_name");
-
-    auto entity = Fio::AprEntitySerializer::deserializeEntity(proto);
-    ASSERT_NE(entity, nullptr);
-    EXPECT_EQ(entity->eType, Eg::EType::MESH);
-    EXPECT_STREQ(entity->name(), "mesh_name");
-}
-
-TEST(AprEntitySerializerTest, MeshNameFallsBackToCommonName)
-{
-    // 旧写路径没有 mesh_data.name（proto3 默认空串）：必须回落到公共 name，
-    // 否则旧档的网格名称会整体丢失。
-    apr::proto::EntityData proto;
-    proto.set_type(apr::proto::ENTITY_MESH);
-    proto.set_id(8);
-    proto.set_name("legacy_common_name");
-    proto.mutable_mesh_data();  // 有 mesh_data 但不带 name
-
-    auto entity = Fio::AprEntitySerializer::deserializeEntity(proto);
-    ASSERT_NE(entity, nullptr);
-    EXPECT_STREQ(entity->name(), "legacy_common_name");
-}
-
 TEST(AprSerializerTest, MeshNameRoundTrip)
 {
     // 新存档端到端：写入两份名称，读回后名称保持一致
@@ -568,34 +500,6 @@ TEST(AprSerializerTest, MeshNameRoundTrip)
     ASSERT_NE(loaded, nullptr);
     EXPECT_EQ(loaded->eType, Eg::EType::MESH);
     EXPECT_STREQ(loaded->name(), "mesh_round_trip");
-}
-
-TEST(AprSerializerTest, DocumentWithHardwareInfoRoundTrip)
-{
-    AprDocument original;
-    AprHardwareInfo hw;
-    std::strcpy(hw.laserType, "CO2");
-    std::strcpy(hw.controllerModel, "Model-X");
-    hw.maxPower = 100.0;
-    hw.workAreaWidth = 600.0;
-    hw.workAreaHeight = 400.0;
-    original.setHardware(hw);
-
-    AprSerializer serializer;
-    std::vector<uint8_t> data;
-    auto result = serializeDoc(serializer, original, data);
-    ASSERT_TRUE(result.success);
-
-    AprDocument restored;
-    result = deserializeDoc(serializer, data, restored);
-    ASSERT_TRUE(result.success);
-    AprHardwareInfo restoredHw;
-    restored.getHardware(restoredHw);
-    EXPECT_STREQ(restoredHw.laserType, "CO2");
-    EXPECT_STREQ(restoredHw.controllerModel, "Model-X");
-    EXPECT_DOUBLE_EQ(restoredHw.maxPower, 100.0);
-    EXPECT_DOUBLE_EQ(restoredHw.workAreaWidth, 600.0);
-    EXPECT_DOUBLE_EQ(restoredHw.workAreaHeight, 400.0);
 }
 
 // ==================== 加工语义序列化闭环（v2） ====================
@@ -710,8 +614,8 @@ TEST(AprSerializerTest, ProcessAndLayerOutputRoundTrip)
 
 /// 图层的「输出开关」必须能独立于「可见性」往返。
 ///
-/// 这两个是**不同**的概念：visible=false + output=true = 不显示但要加工；
-/// visible=true + output=false = 显示但不加工。合成一个字段就再也分不开了。
+/// 这两个字段必须分开存储：visible=false + output=true（隐藏、作业关掉 skipHiddenLayers 时加工）
+/// 与 visible=true + output=false（显示但不加工）是不同组合，合成一个字段就再也分不开了。
 TEST(AprSerializerTest, LayerOutputIsIndependentOfVisibility)
 {
     AprDocument original;
@@ -749,37 +653,6 @@ TEST(AprSerializerTest, LayerOutputIsIndependentOfVisibility)
 
     EXPECT_TRUE(l1.visible);
     EXPECT_FALSE(l1.output);
-}
-
-/// 旧文件（v1，无 output 字段）读入时，图层必须**默认参与加工**。
-///
-/// 若按 proto3 默认 false 处理，打开旧文件后所有图层都不加工，
-/// 表现是「点开始加工什么都没发生」且没有任何报错 —— 最难排查的一类现场问题。
-TEST(AprSerializerTest, LegacyDocumentWithoutOutputFieldDefaultsToMachined)
-{
-    // 构造一份「只有 visible/locked」的图层数据（模拟 v1 文件的形状）
-    AprDocument original;
-    AprLayerInfo layer;
-    layer.id = 1;
-    std::strcpy(layer.name, "Legacy");
-    layer.visible = true;
-    layer.locked = false;
-    original.addLayer(layer);
-
-    AprSerializer serializer;
-    std::vector<uint8_t> data;
-    auto result = serializeDoc(serializer, original, data);
-    ASSERT_TRUE(result.success);
-
-    // 写出的文件里 output 字段存在（proto3 optional 有值即写入）。
-    // 读回时走 has_output() 分支，值应为 true。
-    AprDocument restored;
-    result = deserializeDoc(serializer, data, restored);
-    ASSERT_TRUE(result.success);
-
-    AprLayerInfo l0;
-    ASSERT_TRUE(restored.getLayerAt(0, l0));
-    EXPECT_TRUE(l0.output) << "output must default to true (preserving the behavior of older files)";
 }
 
 // ==================== 移动语义测试 ====================
@@ -851,34 +724,6 @@ TEST(AprSerializerTest, LayerColorOpaqueRoundTrip)
 
     const auto& loaded = syDocumentData(loadedDoc).layers;
     ASSERT_EQ(loaded.size(), 1u);
-    EXPECT_EQ(loaded[0].color, 0xFF0A141Eu);
-    EXPECT_EQ(loaded[0].fillColor, 0xFFC8280Au);
-}
-
-TEST(AprSerializerTest, LegacyLayerColorZeroAlphaFallsBackOpaque)
-{
-    AprDocument doc;
-    auto& src = syDocumentData(doc);
-    // 模拟历史数据：颜色高 8 位为 0（旧写路径未设置 alpha）
-    LayerInfo layer;
-    layer.id = 7;
-    layer.name = "LegacyLayer";
-    layer.color = 0x000A141E;
-    layer.fillColor = 0x00C8280A;
-    src.layers.push_back(layer);
-
-    AprSerializer serializer;
-    std::vector<uint8_t> data;
-    auto saveResult = serializeDoc(serializer, doc, data);
-    ASSERT_TRUE(saveResult.success) << saveResult.errorMessage;
-
-    AprDocument loadedDoc;
-    auto loadResult = deserializeDoc(serializer, data, loadedDoc);
-    ASSERT_TRUE(loadResult.success) << loadResult.errorMessage;
-
-    const auto& loaded = syDocumentData(loadedDoc).layers;
-    ASSERT_EQ(loaded.size(), 1u);
-    // alpha 位 0 必须回落到不透明，RGB 保持不变
     EXPECT_EQ(loaded[0].color, 0xFF0A141Eu);
     EXPECT_EQ(loaded[0].fillColor, 0xFFC8280Au);
 }
@@ -983,9 +828,9 @@ TEST(AprSerializerTest, LayerWithoutFillProfileFallsBackToMinusOne)
     auto& src = syDocumentData(doc);
     LayerInfo layer;
     layer.id = 9;
-    layer.name = "LegacyLayer";
+    layer.name = "NoFillProfile";
     layer.hardwareProfileId = 2;
-    // fill 未设置（-1）：不应被写成 proto3 默认 0 而误指到默认 Profile
+    // fill 未设置（-1）：必须原样往返，不能被读成 0 而误指到默认 Profile
     src.layers.push_back(layer);
 
     AprSerializer serializer;
@@ -1005,14 +850,14 @@ TEST(AprSerializerTest, LayerWithoutFillProfileFallsBackToMinusOne)
 
 // ==================== 完整加工语义往返（公开 API 通道） ====================
 // 生产导出路径不能碰 AprDocumentData.h（那是 FileIO.dll 内部头）；它只能走
-// AprLayerDetailInfo / AprHardwareProfileInfo 这两个跨 DLL POD。下面用公开 API
+// AprLayerInfo / AprHardwareProfileInfo 这两个跨 DLL POD。下面用公开 API
 // 验证这条通道确实把图层完整字段 + Profile 值集写进 .apr 并读回来。
 
 TEST(AprSerializerTest, LayerDetailAndProfileValueSetRoundTripViaPublicApi)
 {
     AprDocument doc;
 
-    AprLayerDetailInfo layer;
+    AprLayerInfo layer;
     layer.id = 42;
     std::strncpy(layer.name, "Cut-42", sizeof(layer.name) - 1);
     layer.color = 0xFF123456;
@@ -1025,7 +870,7 @@ TEST(AprSerializerTest, LayerDetailAndProfileValueSetRoundTripViaPublicApi)
     layer.fillColor = 0xFFAABBCC;
     layer.hardwareProfileId = 3;
     layer.fillHardwareProfileId = 4;
-    doc.addLayerDetail(layer);
+    doc.addLayer(layer);
 
     AprHardwareProfileInfo profile;
     profile.id = 3;
@@ -1047,8 +892,8 @@ TEST(AprSerializerTest, LayerDetailAndProfileValueSetRoundTripViaPublicApi)
     ASSERT_TRUE(loadResult.success) << loadResult.errorMessage;
 
     ASSERT_EQ(loadedDoc.layerCount(), 1u);
-    AprLayerDetailInfo loadedLayer;
-    ASSERT_TRUE(loadedDoc.getLayerDetailAt(0, loadedLayer));
+    AprLayerInfo loadedLayer;
+    ASSERT_TRUE(loadedDoc.getLayerAt(0, loadedLayer));
     EXPECT_EQ(loadedLayer.id, 42u);
     EXPECT_STREQ(loadedLayer.name, "Cut-42");
     EXPECT_EQ(loadedLayer.color, 0xFF123456u);
@@ -1072,30 +917,6 @@ TEST(AprSerializerTest, LayerDetailAndProfileValueSetRoundTripViaPublicApi)
     EXPECT_DOUBLE_EQ(loadedProfile.frequency, 32.0);
     EXPECT_DOUBLE_EQ(loadedProfile.focusOffset, -1.25);
     EXPECT_EQ(loadedProfile.passes, 3);
-}
-
-TEST(AprSerializerTest, LegacyDocumentWithoutProfileValueSetStaysEmpty)
-{
-    // v1/v2 旧文件没有 hardware_profiles 字段。读端必须返回空值集，
-    // 由上层据此决定「保持运行时现有 Profile」——静默清空用户参数是数据丢失。
-    AprDocument doc;
-    AprLayerDetailInfo layer;
-    layer.id = 1;
-    std::strncpy(layer.name, "Legacy", sizeof(layer.name) - 1);
-    doc.addLayerDetail(layer);
-
-    AprSerializer serializer;
-    std::vector<uint8_t> data;
-    ASSERT_TRUE(serializeDoc(serializer, doc, data).success);
-
-    AprDocument loadedDoc;
-    ASSERT_TRUE(deserializeDoc(serializer, data, loadedDoc).success);
-    EXPECT_EQ(loadedDoc.hardwareProfileCount(), 0u);
-
-    AprLayerDetailInfo loadedLayer;
-    ASSERT_TRUE(loadedDoc.getLayerDetailAt(0, loadedLayer));
-    EXPECT_EQ(loadedLayer.hardwareProfileId, 0);
-    EXPECT_EQ(loadedLayer.fillHardwareProfileId, -1);
 }
 
 // ==================== 轮廓加工顺序（contourOrdering）序列化 ====================
@@ -1165,4 +986,54 @@ TEST(AprSerializerTest, HardwareProfileContourOrderingRoundTrip)
 
     ASSERT_TRUE(loadedDoc.getHardwareProfileAt(1, loadedProfile));
     EXPECT_EQ(loadedProfile.contourOrdering, 0);
+}
+
+// ==================== 加工顺序（machining_layer_order）往返 ====================
+
+TEST(AprSerializerTest, MachiningLayerOrderRoundTripsViaPublicApi)
+{
+    AprDocument doc;
+    AprLayerInfo a;
+    a.id = 1;
+    doc.addLayer(a);
+    AprLayerInfo b;
+    b.id = 2;
+    doc.addLayer(b);
+    const uint32_t order[] = { 2, 1 };
+    doc.setMachiningLayerOrder(order, 2);
+
+    AprSerializer serializer;
+    std::vector<uint8_t> data;
+    ASSERT_TRUE(serializeDoc(serializer, doc, data).success);
+    AprDocument loaded;
+    ASSERT_TRUE(deserializeDoc(serializer, data, loaded).success);
+
+    size_t count = 0;
+    ASSERT_TRUE(loaded.getMachiningLayerOrder(nullptr, 0, &count));
+    ASSERT_EQ(count, 2u);
+    uint32_t out[2] = {};
+    size_t written = 0;
+    ASSERT_TRUE(loaded.getMachiningLayerOrder(out, 2, &written));
+    EXPECT_EQ(written, 2u);
+    EXPECT_EQ(out[0], 2u);
+    EXPECT_EQ(out[1], 1u);
+}
+
+/// 未自定义（旧文件）：读出空列表，读端据此让加工顺序跟随显示顺序
+TEST(AprSerializerTest, MachiningLayerOrderEmptyWhenNotSet)
+{
+    AprDocument doc;
+    AprLayerInfo a;
+    a.id = 1;
+    doc.addLayer(a);
+
+    AprSerializer serializer;
+    std::vector<uint8_t> data;
+    ASSERT_TRUE(serializeDoc(serializer, doc, data).success);
+    AprDocument loaded;
+    ASSERT_TRUE(deserializeDoc(serializer, data, loaded).success);
+
+    size_t count = 99;
+    ASSERT_TRUE(loaded.getMachiningLayerOrder(nullptr, 0, &count));
+    EXPECT_EQ(count, 0u);
 }

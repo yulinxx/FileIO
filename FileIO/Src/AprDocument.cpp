@@ -1,6 +1,5 @@
 #include "FileIO/AprDocument.h"
 #include "AprDocumentData.h"
-#include "ColorArgbUtils.h"
 
 #include "FileIO/ProcessModelSnapshot.h"
 
@@ -235,45 +234,6 @@ namespace Fio
         return m_data ? m_data->layers.size() : 0;
     }
 
-    bool AprDocument::getLayerAt(size_t index, AprLayerInfo& out) const
-    {
-        if (!m_data || index >= m_data->layers.size())
-        {
-            return false;
-        }
-
-        const auto& l = m_data->layers[index];
-        out.id = l.id;
-        std::strncpy(out.name, l.name.c_str(), sizeof(out.name) - 1);
-        out.name[sizeof(out.name) - 1] = '\0';
-        out.color = l.color;
-        out.visible = l.visible;
-        out.locked = l.locked;
-        out.output = l.output;
-        out.defaultProcessId = l.defaultProcessId;
-        out.hardwareProfileId = l.hardwareProfileId;
-        return true;
-    }
-
-    void AprDocument::addLayer(const AprLayerInfo& layer)
-    {
-        if (!m_data)
-        {
-            m_data = new AprDocumentData();
-        }
-
-        LayerInfo l;
-        l.id = layer.id;
-        l.name = layer.name;
-        l.color = layer.color;
-        l.visible = layer.visible;
-        l.locked = layer.locked;
-        l.output = layer.output;
-        l.defaultProcessId = layer.defaultProcessId;
-        l.hardwareProfileId = layer.hardwareProfileId;
-        m_data->layers.push_back(std::move(l));
-    }
-
     void AprDocument::clearLayers()
     {
         if (m_data)
@@ -281,12 +241,6 @@ namespace Fio
             m_data->layers.clear();
         }
     }
-
-    // ---- 完整图层表 / 硬件 Profile 值集 ----
-    //
-    // 老 POD AprLayerInfo 是冻结的跨 DLL ABI，不能加字段；完整往返改走
-    // AprLayerDetailInfo。读端对老字段沿用同一套兜底语义（alpha=0 → 不透明），
-    // 避免新结构体引入第二套默认值。
 
     namespace
     {
@@ -305,7 +259,7 @@ namespace Fio
         }
     }  // namespace
 
-    bool AprDocument::getLayerDetailAt(size_t index, AprLayerDetailInfo& out) const
+    bool AprDocument::getLayerAt(size_t index, AprLayerInfo& out) const
     {
         if (!m_data || index >= m_data->layers.size())
         {
@@ -315,20 +269,20 @@ namespace Fio
         const auto& l = m_data->layers[index];
         out.id = l.id;
         aprAprDocumentCopyLayerName(out.name, l.name);
-        out.color = detail::normalizeLegacyArgb(l.color);
+        out.color = l.color;
         out.visible = l.visible;
         out.locked = l.locked;
         out.output = l.output;
         out.defaultProcessId = l.defaultProcessId;
         out.layerType = l.layerType;
         out.fill = l.fill;
-        out.fillColor = detail::normalizeLegacyArgb(l.fillColor);
+        out.fillColor = l.fillColor;
         out.hardwareProfileId = l.hardwareProfileId;
         out.fillHardwareProfileId = l.fillHardwareProfileId;
         return true;
     }
 
-    void AprDocument::addLayerDetail(const AprLayerDetailInfo& layer)
+    void AprDocument::addLayer(const AprLayerInfo& layer)
     {
         if (!m_data)
         {
@@ -599,6 +553,45 @@ namespace Fio
         m_data->metadata.units = units;
     }
 
+    void AprDocument::setMachiningLayerOrder(const uint32_t* layerIds, size_t count)
+    {
+        if (!m_data)
+        {
+            m_data = new AprDocumentData();
+        }
+        m_data->machiningLayerOrder.clear();
+        if (layerIds && count > 0)
+        {
+            m_data->machiningLayerOrder.assign(layerIds, layerIds + count);
+        }
+    }
+
+    bool AprDocument::getMachiningLayerOrder(uint32_t* outLayerIds, size_t capacity, size_t* outCount) const
+    {
+        if (!m_data)
+        {
+            if (outCount)
+            {
+                *outCount = 0;
+            }
+            return false;
+        }
+        const auto& order = m_data->machiningLayerOrder;
+        if (outCount)
+        {
+            *outCount = order.size();
+        }
+        if (outLayerIds && capacity > 0)
+        {
+            const size_t copy = order.size() < capacity ? order.size() : capacity;
+            for (size_t i = 0; i < copy; ++i)
+            {
+                outLayerIds[i] = order[i];
+            }
+        }
+        return true;
+    }
+
     // ---- 图元 ----
 
     size_t AprDocument::entityCount() const
@@ -696,38 +689,9 @@ namespace Fio
         return 0;
     }
 
-    // ---- 硬件 ----
-
-    void AprDocument::getHardware(AprHardwareInfo& out) const
+    void WriteProcessModelToDocument(AprDocument& document, const Eg::ProcessModel& model)
     {
-        if (!m_data)
-        {
-            return;
-        }
-
-        const auto& h = m_data->hardware;
-        std::strncpy(out.laserType, h.laserType.c_str(), sizeof(out.laserType) - 1);
-        out.laserType[sizeof(out.laserType) - 1] = '\0';
-        std::strncpy(out.controllerModel, h.controllerModel.c_str(), sizeof(out.controllerModel) - 1);
-        out.controllerModel[sizeof(out.controllerModel) - 1] = '\0';
-        out.maxPower = h.maxPower;
-        out.workAreaWidth = h.workAreaWidth;
-        out.workAreaHeight = h.workAreaHeight;
-    }
-
-    void AprDocument::setHardware(const AprHardwareInfo& hardware)
-    {
-        if (!m_data)
-        {
-            m_data = new AprDocumentData();
-        }
-
-        auto& h = m_data->hardware;
-        h.laserType = hardware.laserType;
-        h.controllerModel = hardware.controllerModel;
-        h.maxPower = hardware.maxPower;
-        h.workAreaWidth = hardware.workAreaWidth;
-        h.workAreaHeight = hardware.workAreaHeight;
+        syDocumentData(document).processModel = std::make_unique<Eg::ProcessModel>(model);
     }
 
     bool ReadProcessModelFromDocument(const AprDocument& document, Eg::ProcessModel& out)

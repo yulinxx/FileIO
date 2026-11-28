@@ -8,7 +8,7 @@
 // 编译后执行 AprFileIOExample.exe（在当前目录生成两个小文件）
 //
 // 演示 FileIOManager 的基本流程：
-//   格式查询 -> 写一个最小 DXF -> 导入 -> 释放图元 -> 导出
+//   格式查询 -> 写一个最小 DXF -> 导入为中立 IR -> 导出
 // ----
 
 int main()
@@ -33,16 +33,15 @@ int main()
     const size_t needed = manager.supportedImportExtensions(exts, sizeof(exts));
     std::printf("import extensions (%zu): %s\n", needed, exts);
 
-    // ---- 3. 导入 ----
+    // ---- 3. 导入（中立 IR）----
+    // IR 是 POD，指针指向 FileIO 内部缓冲区：只在下一次同线程解析前有效，不需要也不能释放。
+    // 转成 Engine 图元由上层（Main 的 FioEntityConverter）完成，FileIO 不再实例化 Engine 对象。
     char error[512] = {};
-    Eg::AprEntity** entities = nullptr;
-    size_t count = 0;
-    if (manager.importFile(dxfPath, Fio::FileFormat::DXF,
-            &entities, &count, error, sizeof(error)))
+    Fio::FioParseResult ir;
+    if (manager.importToIR(dxfPath, Fio::FileFormat::DXF, &ir, error, sizeof(error)))
     {
-        std::printf("import ok, entities = %zu\n", count);
-        // 成功导入取得图元所有权，用 deleteEntities 释放整个数组
-        Fio::FileIOManager::deleteEntities(entities, count);
+        std::printf("import ok, entities = %u, layers = %u, unit = '%s'\n",
+            ir.entityCount, ir.layerCount, ir.sourceUnit);
     }
     else
     {

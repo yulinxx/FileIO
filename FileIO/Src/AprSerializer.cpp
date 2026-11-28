@@ -181,7 +181,6 @@ namespace Fio
                 d.leadInOut.leadInArcAngleDeg = lead.lead_in_arc_angle_deg();
                 d.leadInOut.leadOutMode = static_cast<Eg::LeadInMode>(lead.lead_out_mode());
                 d.leadInOut.leadOutAngleDeg = lead.lead_out_angle_deg();
-                // 旧写端若没有该字段，proto3 默认 false；v1 起写端总是显式写入。
                 d.leadInOut.checkScrapSide = lead.check_scrap_side();
             }
 
@@ -311,88 +310,6 @@ namespace Fio
                 model.layers.push_back(std::move(layer));
             }
         }
-
-        inline Eg::ProcessParams paramsFromLegacy(const ProcessInfo& p)
-        {
-            Eg::ProcessParams params;
-            params.enabled = p.paramsEnabled;
-            params.powerPercent = p.powerPercent;
-            params.speedMmPerSec = p.speedMmPerSec;
-            params.frequencyHz = p.frequencyHz;
-            params.pulseWidthUs = p.pulseWidthUs;
-            params.waveformIndex = p.waveformIndex;
-            params.passes = p.passes;
-            params.fillEnabled = p.fillEnabled;
-            params.fillIntervalMm = p.fillIntervalMm;
-            params.fillAngleDeg = p.fillAngleDeg;
-            params.fillMode = static_cast<Eg::FillMode>(p.fillMode);
-            params.kerfMm = p.kerfMm;
-            params.rapidSpeedMmPerSec = p.rapidSpeedMmPerSec;
-            params.focusOffsetMm = p.focusOffsetMm;
-            params.leadInEnabled = p.leadInEnabled;
-            params.leadInLengthMm = p.leadInLengthMm;
-            params.leadInMode = p.leadInMode;
-            params.leadInAngleDeg = p.leadInAngleDeg;
-            params.contourOrdering = p.contourOrdering;
-            return params;
-        }
-
-        inline const ProcessInfo* findProcess(const AprDocumentData& doc, uint32_t id)
-        {
-            if (id == 0)
-            {
-                return nullptr;
-            }
-            for (const ProcessInfo& p : doc.processes)
-            {
-                if (p.id == id)
-                {
-                    return &p;
-                }
-            }
-            return nullptr;
-        }
-
-        /// 旧档案没有 ProcessModelData：从 processes + layers 迁移。
-        ///
-        /// 迁移只搬运「旧档案里确实存在的字段」，不写任何细节子块：
-        /// 割缝/引入由 resolveLayerDetail 从基础参数派生，穿孔/功率曲线/
-        /// 拐角/共边/遍次保持「无」，由上层按需继承。
-        /// 这样迁移前后走的是同一组参数值，刀路才能逐字节一致。
-        inline void migrateLegacy(const AprDocumentData& doc, Eg::ProcessModel& model)
-        {
-            model.version = Eg::kProcessModelVersion;
-
-            const ProcessInfo* defaultProcess = findProcess(doc, doc.defaultProcessId);
-            if (!defaultProcess && !doc.processes.empty())
-            {
-                defaultProcess = &doc.processes.front();
-            }
-            if (defaultProcess)
-            {
-                model.defaults = paramsFromLegacy(*defaultProcess);
-            }
-
-            for (const LayerInfo& layerInfo : doc.layers)
-            {
-                Eg::LayerProcessEntry layer;
-                layer.layerId = static_cast<int32_t>(layerInfo.id);
-                layer.outputEnabled = layerInfo.output;
-
-                const ProcessInfo* process = findProcess(doc, layerInfo.defaultProcessId);
-                if (!process)
-                {
-                    process = defaultProcess;
-                }
-                if (process)
-                {
-                    layer.params = paramsFromLegacy(*process);
-                    layer.outputEnabled = layerInfo.output && process->output;
-                }
-
-                model.layers.push_back(std::move(layer));
-            }
-        }
     }  // namespace ProcessModelCodec
 
     // 显式前向声明，确保 IAprCryptoProvider 在此作用域内可见
@@ -478,7 +395,7 @@ namespace Fio
                 meta->set_computer_username(docData.metadata.computerUsername);
                 meta->set_os_version(docData.metadata.osVersion);
 
-                // === 长度单位（v2）===
+                // === 长度单位 ===
                 meta->set_units(docData.metadata.units);
 
                 toProtoProperties(docData.metadata.customProperties, protoDoc, meta->mutable_custom_properties());
@@ -499,23 +416,14 @@ namespace Fio
                 l->set_layer_type(layer.layerType);
                 l->set_fill(layer.fill);
                 l->set_fill_color(layer.fillColor);
-                // v2：加工语义。output 用 optional —— 字段缺失（v1 文件）时读端
-                // 必须回退为 true，否则打开旧文件后「开始加工」什么都不发生。
                 l->set_output(layer.output);
                 l->set_default_process_id(layer.defaultProcessId);
-                // proto 里早就声明了这两个字段，旧写路径却从未赋过值：
-                // 保存后图层绑定的硬件 Profile 全部退回默认，用户设置的功率/速度丢了。
                 l->set_hardware_profile_id(layer.hardwareProfileId);
-                // optional：-1 表示「未设置」，不写该字段，读端按 has_* 回退到 -1，
-                // 与 v1 文件（无此字段）的行为一致。
-                if (layer.fillHardwareProfileId >= 0)
-                {
-                    l->set_fill_hardware_profile_id(layer.fillHardwareProfileId);
-                }
+                l->set_fill_hardware_profile_id(layer.fillHardwareProfileId);
                 toProtoProperties(layer.customProperties, protoDoc, l->mutable_custom_properties());
             }
 
-            // === v2：工艺（加工参数的一等载体）===
+            // === 工艺（加工参数的一等载体）===
             if (!docData.processes.empty())
             {
                 protoDoc.mutable_processes()->Reserve(static_cast<int>(docData.processes.size()));
@@ -561,16 +469,20 @@ namespace Fio
                 toProtoProperties(p.customProperties, protoDoc, pp->mutable_custom_properties());
             }
 
-            // === v2：工程级设置 ===
+            // === 工程级设置 ===
             {
                 auto* ps = protoDoc.mutable_project_settings();
                 ps->set_machine_profile_ref(docData.machineProfileRef);
                 ps->set_default_process_id(docData.defaultProcessId);
             }
 
-            // === v2 补齐：硬件 Profile 值集 ===
-            // LayerData.hardware_profile_id / fill_hardware_profile_id 只是引用，
-            // 没有这组值就等于没存功率/速度/频率。旧读端忽略未知字段，安全退化。
+            // === 加工顺序：自定义时才有内容；空 = 跟随图层表顺序 ===
+            for (uint32_t layerId : docData.machiningLayerOrder)
+            {
+                protoDoc.add_machining_layer_order(layerId);
+            }
+
+            // === 硬件 Profile 值集（图层上的 profile id 引用指向它）===
             if (!docData.hardwareProfiles.empty())
             {
                 protoDoc.mutable_hardware_profiles()->Reserve(static_cast<int>(docData.hardwareProfiles.size()));
@@ -592,9 +504,7 @@ namespace Fio
                 p->set_contour_ordering(hp.contourOrdering);
             }
 
-            // === v4：作业级工艺模型 ===
-            // 只有调用方显式提供模型时才写；旧代码路径保持为空，
-            // 写出的文件与旧版逐字节一致（新增字段不出现）。
+            // === 作业级工艺模型：文档有模型时才写 ===
             if (docData.processModel)
             {
                 ProcessModelCodec::writeModel(*docData.processModel, protoDoc.mutable_process_model());
@@ -661,16 +571,6 @@ namespace Fio
                 }
             }
 
-            {
-                auto* hw = protoDoc.mutable_hardware();
-                hw->set_laser_type(docData.hardware.laserType);
-                hw->set_controller_model(docData.hardware.controllerModel);
-                hw->set_max_power(docData.hardware.maxPower);
-                hw->set_work_area_width(docData.hardware.workAreaWidth);
-                hw->set_work_area_height(docData.hardware.workAreaHeight);
-                toProtoProperties(docData.hardware.customProperties, protoDoc, hw->mutable_custom_properties());
-            }
-
             const size_t byteSize = protoDoc.ByteSizeLong();
             // protobuf 的 SerializeToArray 只接受 int 长度，文件头的 payload 长度也是 uint32。
             // 超过 2 GiB 时序列化结果会溢出甚至被截断，必须在分配/写入之前拒绝。
@@ -735,29 +635,21 @@ namespace Fio
                 LayerInfo layer;
                 layer.id = l.id();
                 layer.name = l.name();
-                // 颜色高 8 位为 alpha；历史缺省值（0）按不透明兜底
-                layer.color = detail::normalizeLegacyArgb(l.color());
+                layer.color = l.color();  // ARGB，高 8 位为 alpha
                 layer.visible = l.visible();
                 layer.locked = l.locked();
                 layer.layerType = l.layer_type();
                 layer.fill = l.fill();
-                layer.fillColor = detail::normalizeLegacyArgb(l.fill_color());
+                layer.fillColor = l.fill_color();
                 layer.customProperties = fromProtoProperties(l.custom_properties());
-                // v2：加工语义。output 是 optional —— v1 文件里没有这个字段，
-                // proto3 的 has_output() 为 false。**必须回退为 true**：
-                // 若按 proto3 默认 false 处理，打开旧文件后所有图层都不参与加工，
-                // 表现是「点开始加工什么都没发生」，且没有任何报错。
-                layer.output = l.has_output() ? l.output() : true;
+                layer.output = l.output();
                 layer.defaultProcessId = l.default_process_id();
                 layer.hardwareProfileId = l.hardware_profile_id();
-                // optional 字段：旧文件没有时回退 -1（= 用 hardwareProfileId），
-                // 不能按 proto3 默认 0 处理，否则会误指到 id=0 的默认 Profile。
-                layer.fillHardwareProfileId = l.has_fill_hardware_profile_id()
-                    ? l.fill_hardware_profile_id() : -1;
+                layer.fillHardwareProfileId = l.fill_hardware_profile_id();
                 docData.layers.push_back(std::move(layer));
             }
 
-            // === v2：工艺 ===
+            // === 工艺 ===
             for (int i = 0; i < protoDoc.processes_size(); ++i)
             {
                 const auto& pd = protoDoc.processes(i);
@@ -783,15 +675,11 @@ namespace Fio
                     p.fillMode = pp.fill_mode();
                     p.kerfMm = pp.kerf_mm();
                     p.rapidSpeedMmPerSec = pp.rapid_speed_mm_per_sec();
-                    // 旧文件没有这 4 个字段 → proto3 默认值即「关闭/0」，
-                    // 与 ProcessParams 的默认值一致，不会改变既有档案的刀路
                     p.leadInEnabled = pp.lead_in_enabled();
                     p.leadInLengthMm = pp.lead_in_length_mm();
                     p.leadInMode = pp.lead_in_mode();
                     p.leadInAngleDeg = pp.lead_in_angle_deg();
-                    // 旧文件没有该字段 → proto3 默认 0.0，即"不补偿"
                     p.focusOffsetMm = pp.focus_offset_mm();
-                    // 旧文件没有该字段 → proto3 默认 0，即"文档顺序"
                     p.contourOrdering = pp.contour_ordering();
                 }
 
@@ -808,7 +696,7 @@ namespace Fio
                 docData.processes.push_back(std::move(p));
             }
 
-            // === v2：工程级设置 ===
+            // === 工程级设置 ===
             if (protoDoc.has_project_settings())
             {
                 const auto& ps = protoDoc.project_settings();
@@ -816,9 +704,14 @@ namespace Fio
                 docData.defaultProcessId = ps.default_process_id();
             }
 
-            // === v2 补齐：硬件 Profile 值集 ===
-            // 旧文件没有本字段：hardware_profiles_size()==0，读端只返回一个空值集，
-            // 由调用方据此决定「保持运行时现有 Profile」，绝不在这里清空用户的 Profile。
+            // === 加工顺序 ===
+            docData.machiningLayerOrder.clear();
+            for (int i = 0; i < protoDoc.machining_layer_order_size(); ++i)
+            {
+                docData.machiningLayerOrder.push_back(protoDoc.machining_layer_order(i));
+            }
+
+            // === 硬件 Profile 值集 ===
             for (int i = 0; i < protoDoc.hardware_profiles_size(); ++i)
             {
                 const auto& hp = protoDoc.hardware_profiles(i);
@@ -834,12 +727,11 @@ namespace Fio
                 info.leadInLengthMm = hp.lead_in_length_mm();
                 info.leadInMode = hp.lead_in_mode();
                 info.leadInAngleDeg = hp.lead_in_angle_deg();
-                // 旧文件没有该字段 → proto3 默认 0，即"文档顺序"
                 info.contourOrdering = hp.contour_ordering();
                 docData.hardwareProfiles.push_back(std::move(info));
             }
 
-            // === v4：作业级工艺模型 ===
+            // === 作业级工艺模型 ===
             if (protoDoc.has_process_model())
             {
                 auto model = std::make_unique<Eg::ProcessModel>();
@@ -852,14 +744,6 @@ namespace Fio
                         " is newer than supported version " + std::to_string(Eg::kProcessModelVersion));
                 }
                 docData.processModel = std::move(model);
-            }
-            else
-            {
-                // 旧档案：从 processes + layers 迁移，仅内存生效，不回写。
-                auto model = std::make_unique<Eg::ProcessModel>();
-                ProcessModelCodec::migrateLegacy(docData, *model);
-                docData.processModel = std::move(model);
-                docData.processModelMigrated = true;
             }
 
             for (int i = 0; i < protoDoc.entities_size(); ++i)
@@ -901,17 +785,6 @@ namespace Fio
                 }
 
                 docData.groups.push_back(std::move(info));
-            }
-
-            if (protoDoc.has_hardware())
-            {
-                const auto& hw = protoDoc.hardware();
-                docData.hardware.laserType = hw.laser_type();
-                docData.hardware.controllerModel = hw.controller_model();
-                docData.hardware.maxPower = hw.max_power();
-                docData.hardware.workAreaWidth = hw.work_area_width();
-                docData.hardware.workAreaHeight = hw.work_area_height();
-                docData.hardware.customProperties = fromProtoProperties(hw.custom_properties());
             }
 
             return true;
@@ -1284,8 +1157,7 @@ namespace Fio
         uint32_t flags = 0;
         uint32_t dataLen = 0;
 
-        // 两种魔数都要认。保存侧按目标格式写 APRB（2D）/ AP3D（3D，含 2D+3D 混合文档），
-        // 而旧实现只接受 APRB —— 结果是所有 AP3D 文件保存后再也打不开。
+        // 两种魔数都要认：保存侧按目标格式写 APRB（2D）/ AP3D（3D，含 2D+3D 混合文档）。
         if (fileBuffer.size() >= AprFileConst::HEADER_SIZE)
         {
             if (std::memcmp(fileBuffer.data(), AprFileConst::MAGIC_APR, 4) == 0)
@@ -1316,8 +1188,8 @@ namespace Fio
 
         if (version != AprFileConst::FILE_VERSION)
         {
-            syDocumentData(doc).warnings.push_back("File version mismatch: expected " +
-                std::to_string(AprFileConst::FILE_VERSION) + ", got " + std::to_string(version));
+            return SerializeResult::fail(("Unsupported .apr file version: expected " +
+                std::to_string(AprFileConst::FILE_VERSION) + ", got " + std::to_string(version)).c_str());
         }
 
         if (is3DContainer)

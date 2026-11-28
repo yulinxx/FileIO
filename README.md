@@ -28,13 +28,12 @@ FileIO/
     │   │                         #   / EntityInfo / BinaryBlob / FioParseResult
     │   ├── FileFormat.h          # FileFormat 枚举
     │   ├── FormatRegistry.h      # 扩展名 ↔ 格式 映射（单例，PIMPL）
-    │   ├── IFileParser.h         # 解析器接口（parseToIR + setOption）
+    │   ├── IFileParser.h         # 解析器接口（parseToIR + setOption + lastError）
     │   ├── IFileWriter.h         # 写出器接口
-    │   ├── ILegacyTypes.h        # 旧版 ParseResult/WriteResult/ILegacyParser/Writer
+    │   ├── ILegacyTypes.h        # ParseResult（仅 parseDocument）+ WriteResult/ILegacyWriter（导出）
     │   ├── FileParserFactory.h   # 格式 → 解析器 工厂（自注册）
     │   ├── FileWriterFactory.h   # 格式 → 写出器 工厂
-    │   ├── FileIOManager.h       # 门面：存盘 / 打开 / 导入 / 导出
-    │   ├── FileImporter.h        # C 风格导入入口（含 ExportBlob/FreeBlob）
+    │   ├── FileIOManager.h       # 门面：存盘 / 打开 / 导入（importToIR）/ 导出
     │   ├── ImageUtils.h          # 位图解码 / 像素-物理单位换算
     │   ├── AprSerializer.h        # protobuf 序列化核心
     │   ├── AprDocument.h / AprDocument3D.h
@@ -141,9 +140,9 @@ POD **不加** `FILEIO_API`（避免把成员布局纳入 ABI 约束、避免 GC
 |---|---|---|
 | `FioParseResult::entities / layers / groups` | 借用（FileIO 内部 thread_local） | 只读；**绝不可** `delete` |
 | `FioParseResult::extensionBlob` | 借用（同上） | 只读；越界必须自校验 |
-| `FileImporter::ExportBlob()` | 拥有 | 必须调 `FileImporter::FreeBlob()` 归还 |
 
-新增任何返回 `BinaryBlob` 的接口，必须在该接口注释里写明属于哪一种。
+目前没有拥有型返回物（原 `FileImporter::ExportBlob()` 已随旧导入外观删除）。
+新增任何返回 `BinaryBlob` 的接口，必须在该接口注释里写明属于哪一种；拥有型还要配一个在 FileIO.dll 内释放的函数。
 
 ### 3.2 生命周期
 
@@ -360,13 +359,38 @@ protobuf-lite + `Proto/AprDocument.proto`，2D/3D 共用 `NativeParser` / `Nativ
 （构造时传 `FileFormat::Native` 或 `Native3D`）。
 
 **原生格式不走中立 IR**：protobuf 文档直接反序列化成 Engine 图元，中间没有 IR 表达，
-`NativeParser` 因此没有实现 `parseToIR`，`.apr` / `.apr3d` 导入走 `importFile` 旧路径
-（`ImportReaderBase::readViaLegacy`，会打一条 WARN 说明"无 IR、不还原图层/群组"）。
+`NativeParser` 因此没有实现 `parseToIR`。Main 侧 `NativeImportReader` 直接调用
+`NativeParser::parseDocument()` 取完整文档（含图层/群组）。
 后续计划见 §11 P1「Native 迁移到 `Engine/Persistence`」。
 落到 `IFileParser::parseToIR` 默认实现的格式会打一条 ERROR（`[IFileParser] parseToIR not
 implemented for format=...`），不再静默返回空结果。
 
 ---
+
+### 5.9 导入只剩 IR 一条链路（2026-11-22）
+
+- 已删除：`ILegacyParser::parse`（DXF/Native/UG 的实现一并删除，DXF 旧 `DxfConverter` 约 450 行）、
+  `FileIOManager::importFile` 三个重载与 `deleteEntities` / `freeEntityArray`、`Fio::FileImporter`
+  （含 `ExportBlob/FreeBlob`）及其测试、`DxfLayerInfo` 与 `ParseResult` 的 DXF 专用字段。
+  FileIO 的 DXF 解析器不再 include 任何 Engine2D 图元头。
+- 失败原因：`FioParseResult` 是冻结 POD 装不下文本，解析器经 `IFileParser::lastError()` 透出原因，
+  `importToIR` 写进 errorBuffer（DXF 的 `cause=` / `$ACADVER` / 代码页诊断原先只有旧 `parse()` 能带回）。
+- 导出仍走 `ILegacyWriter::write`，不受影响。
+
+### 5.10 IR 几何约定（导入转换时必须遵守）
+
+- 圆弧 / 椭圆弧：IR 一律「从 `sa` **逆时针**到 `ea`」，不保证 `ea > sa`（DXF 跨 0° 的弧、
+  块实例化后 `atan2` 反推的端角都会出现 `ea < sa`）。Engine2D 的 `convertFio2DEntity` 负责把
+  `ea` 规整到 `(sa, sa+2π]`——引擎的圆弧约定是「扫掠 = `ea - sa`，带符号，负为顺时针」
+  （`Geo2DPrimitives::arcSweepAngle`，渲染 / 几何查询 / 加工同一口径），不规整就会画成顺时针补弧。
+  整椭圆规整为引擎的 `sa == ea == 0`。
+- DXF 坐标系：CIRCLE / ARC / LWPOLYLINE / 2D POLYLINE / TEXT / SOLID / TRACE / **INSERT** 在 OCS，
+  需按挤出方向换算；LINE / POINT / **ELLIPSE** / **MTEXT** / SPLINE / 3DFACE 本来就是 WCS，不能再换算。
+  ELLIPSE 的挤出方向只影响参数走向（-Z 时起止参数取负并互换）。
+- 镜像（`det < 0`）：圆弧端角互换；椭圆按自身长/短轴方向变换，参数取负并互换；bulge 取反；
+  文字方向取变换后的基线方向。
+- 图层：DXF 图层名按大小写不敏感匹配（以 TABLES 段的拼写为准）；块内图层 "0" / BYBLOCK
+  随引用方，对嵌套引用逐层成立。
 
 ## 6. 图层 / 颜色 / 群组 / 位图 的端到端通道
 
@@ -412,7 +436,7 @@ implemented for format=...`），不再静默返回空结果。
 ```
 [ImportService]      五阶段主流程 + 图元分拣/落地/图层群组还原统计
 [ImportDispatcher]   命中哪个读取器、读取器总耗时
-[ImportReader:DXF]   IR 解析耗时与统计、转换层丢弃差额、legacy 回退告警
+[ImportReader:DXF]   IR 解析耗时与统计、转换层丢弃差额（IR 失败直接报错，已无 legacy 回退）
 [FileIO]             DLL 入口：parser 缺失 / 异常 / 零图元
 [DxfParser] 等       单格式细节；所有 parser 的收尾文案统一为 parseToIR END
 ```
@@ -518,12 +542,15 @@ GTest 缺失时 `BUILD_TESTS` 会被自动降级为 OFF（只编库仍然成功�
 
 - `IrProjectorTests.cpp`（16）—— IR 投影：id 稠密化、缺父/成环、闭合折线、
   NURBS/Mesh/Image 布局、名称截断、断引用与未知类型的降级记账、`reset()` 失效
-- `DxfBlockTests.cpp`（9）—— 块定义不泄漏、变换/阵列/嵌套、镜像与非等比缩放
-- `DxfEntityTests.cpp`（12）—— bulge 正负号、闭合标志、OCS→WCS、`$INSUNITS`、
-  SOLID 角点顺序、拟合点 SPLINE 降级、HATCH 告警
+- `DxfBlockTests.cpp`—— 块定义不泄漏、变换/阵列/嵌套、镜像与非等比缩放、
+  嵌套引用随外层图层、INSERT 的 OCS（-Z 挤出）、镜像块内斜椭圆弧、旋转+非等比缩放的圆弧
+- `DxfEntityTests.cpp`—— bulge 正负号、闭合标志、OCS→WCS、`$INSUNITS`、
+  SOLID 角点顺序、拟合点 SPLINE 降级、HATCH 告警、-Z 挤出的 ELLIPSE（WCS 不再镜像）、
+  样条拟合 POLYLINE 跳过控制框、图层名大小写不敏感
 - `Obj3DTests.cpp`（10）—— OBJ 分段/群组/负索引/三角化 + ASCII STL 回归
 - `AprSerializerTests.cpp`（30）、`FileIOUtilityTests.cpp`（31）、
-  `FileIORegressionTests.cpp`（26）、`FioTypesTests.cpp`（18）、`FileImportTests.cpp`（15）
+  `FileIORegressionTests.cpp`、`FioTypesTests.cpp`（18）
+  （`FileImportTests.cpp` 随 `FileImporter` 删除，失败路径改由 `FileIORegressionTests` 的 `ImportToIR_*` 覆盖）
 
 `Test/CMakeLists.txt` 直接把 `../Src/Internal/IrProjector.cpp` 编进测试可执行文件：
 `IrPublisher` 是内部类且成员含 STL 容器，给它加 `dllexport` 得不偿失。

@@ -1,7 +1,6 @@
 #pragma once
 
 #include "FileIO/IFileParser.h"
-#include "FileIO/ILegacyTypes.h"
 
 #include <cstdio>
 #include <cstring>
@@ -16,9 +15,9 @@ namespace Fio
     /// （110 直线、100 圆弧、116 点、106 折线等），经中立 IR 输出。
     ///
     /// 这里必须带 FILEIO_API：FileIO 的单元测试（FileIORegressionTests）直接构造本类
-    /// 调用 parseToIR/parse，测试可执行文件链接的是 FileIO.dll，符号不导出会 LNK2001。
+    /// 调用 parseToIR，测试可执行文件链接的是 FileIO.dll，符号不导出会 LNK2001。
     /// 与 StlParser / NativeParser 的处理保持一致。
-    class FILEIO_API UgParser : public IFileParser, public ILegacyParser
+    class FILEIO_API UgParser : public IFileParser
     {
     public:
         UgParser() = default;
@@ -46,8 +45,6 @@ namespace Fio
             visitor("igs", ctx);
             visitor("iges", ctx);
         }
-
-        ParseResult parse(const char* filePath, VecAprEntityPtr& outEntities) override;
 
         /// 输出中立 IR（跨 DLL 安全）：解析 IGES 常见图元到 FioParseResult
         FioParseResult parseToIR(const char* filePath) override;

@@ -436,8 +436,10 @@ namespace Fio
                 writePair(out, 20, arc->basePoint.y());
                 writePair(out, 30, 0.0);
                 writePair(out, 40, arc->dRadius);
-                writePair(out, 50, arc->dStartAngle * 180.0 / M_PI);
-                writePair(out, 51, arc->dEndAngle * 180.0 / M_PI);
+                // DXF ARC 只能表达「从 50 逆时针到 51」；顺时针弧（扫掠为负）换成同一段点集的逆时针写法，
+                // 否则别的软件读到的是另一侧的补弧
+                writePair(out, 50, std::min(arc->dStartAngle, arc->dEndAngle) * 180.0 / M_PI);
+                writePair(out, 51, std::max(arc->dStartAngle, arc->dEndAngle) * 180.0 / M_PI);
                 ++exported;
                 break;
             }
@@ -588,8 +590,9 @@ namespace Fio
                         writePair(out, 20, arc->basePoint.y());
                         writePair(out, 30, 0.0);
                         writePair(out, 40, arc->dRadius);
-                        writePair(out, 50, arc->dStartAngle * 180.0 / M_PI);
-                        writePair(out, 51, arc->dEndAngle * 180.0 / M_PI);
+                        // 同上：DXF ARC 恒为逆时针，顺时针弧交换起止角
+                        writePair(out, 50, std::min(arc->dStartAngle, arc->dEndAngle) * 180.0 / M_PI);
+                        writePair(out, 51, std::max(arc->dStartAngle, arc->dEndAngle) * 180.0 / M_PI);
                         break;
                     }
                     case Eg::EType::CIRCLE:

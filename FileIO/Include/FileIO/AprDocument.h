@@ -16,12 +16,12 @@ namespace Fio
     // AprDocument —— 文档数据模型（全 PIMPL，跨 DLL 安全）
     //
     // C3 收口 (2026-07-31)：
-    //   - 原公开结构体 DocumentMetadata / LayerInfo / HardwareInfo /
+    //   - 原公开结构体 DocumentMetadata / LayerInfo /
     //     GroupInfo / PropertyMap 以及全部 std 容器成员已内迁至内部
     //     数据模型（AprDocumentData.h），本头文件不再暴露任何 std 类型。
     //   - 字符串经 const char* 出入参（返回的内部缓冲区在文档存活且
     //     未被修改期间有效）。
-    //   - 图层 / 硬件经 POD 视图（AprLayerInfo / AprHardwareInfo）传输。
+    //   - 图层经 POD 视图（AprLayerInfo）传输。
     //   - 图元仅暴露借用指针（entityAt），所有权始终由文档持有。
     // ============================================================
 
@@ -29,26 +29,8 @@ namespace Fio
 
     // ---------------------------- POD 视图（跨 DLL 安全） ----------------------------
 
-    /// 图层信息视图（POD，固定长度缓冲区）
+    /// 图层视图（POD，跨 DLL 安全）：图层表的全部字段，保存/打开都走它
     struct FILEIO_API AprLayerInfo
-    {
-        uint32_t id = 0;              // 图层 ID
-        char name[256] = {};          // 图层名称
-        uint32_t color = 0xFF000000;  // ARGB 颜色
-        bool visible = true;          // 可见性
-        bool locked = false;          // 锁定
-        bool output = true;           // 是否参与加工输出（与 visible 严格分离）
-        uint32_t defaultProcessId = 0; // 默认工艺 ID（0 = 未指定）
-        int32_t hardwareProfileId = 0; // 图层关联的硬件 Profile ID（0 = 默认 profile）
-    };
-
-    /// 扩展图层视图（POD，跨 DLL 安全）。
-    ///
-    /// 为什么另起一个结构体而不是往 `AprLayerInfo` 加字段：`AprLayerInfo` 是冻结的
-    /// 跨 DLL POD，加字段会改 sizeof 进而破坏 ABI。原生 .apr 需要把「图层表 +
-    /// 硬件 Profile 绑定」完整来回，但又不能动旧结构体，所以用另一个 POD 承载
-    /// 全部字段，`addLayerDetail()` / `getLayerDetailAt()` 走它。
-    struct FILEIO_API AprLayerDetailInfo
     {
         uint32_t id = 0;
         char name[256] = {};
@@ -56,8 +38,8 @@ namespace Fio
         bool visible = true;
         bool locked = false;
         bool output = true;               // 是否参与加工输出（与 visible 分离）
-        uint32_t defaultProcessId = 0;   // 0 = 未指定
-        uint32_t layerType = 0;          // 0=VECTOR, 1=BITMAP
+        uint32_t defaultProcessId = 0;    // 0 = 未指定
+        uint32_t layerType = 0;           // 0=VECTOR, 1=BITMAP
         bool fill = false;
         uint32_t fillColor = 0xFFFFFFFF;
         int32_t hardwareProfileId = 0;        // 0 = 默认 Profile
@@ -82,16 +64,6 @@ namespace Fio
         double leadInAngleDeg = 0.0;    // 斜线引入角度（度）
         // ---- 尾部追加（M2）：轮廓加工顺序；0 = 文档顺序（既有行为） ----
         int32_t contourOrdering = 0;
-    };
-
-    /// 硬件信息视图（POD，固定长度缓冲区）
-    struct FILEIO_API AprHardwareInfo
-    {
-        char laserType[128] = {};        // 激光类型
-        char controllerModel[128] = {};  // 控制器型号
-        double maxPower = 0.0;           // 最大功率 (W)
-        double workAreaWidth = 0.0;      // 工作区宽度 (mm)
-        double workAreaHeight = 0.0;     // 工作区高度 (mm)
     };
 
     /// 工艺参数视图（POD，固定长度缓冲区，跨 DLL 安全）
@@ -198,12 +170,6 @@ namespace Fio
         void addLayer(const AprLayerInfo& layer);
         void clearLayers();
 
-        /// 完整图层表出入参（含显示属性、加工语义与硬件 Profile 绑定）。
-        /// 原生 .apr 的保存/打开走这两个方法；`addLayer()` 只覆盖老 POD 的字段，
-        /// 会把 layerType/fill/fillColor/硬件 Profile 绑定留成默认值，不能用于完整往返。
-        bool getLayerDetailAt(size_t index, AprLayerDetailInfo& out) const;
-        void addLayerDetail(const AprLayerDetailInfo& layer);
-
         // ---- 硬件 Profile 值集 ----
 
         size_t hardwareProfileCount() const;
@@ -239,6 +205,14 @@ namespace Fio
         int32_t documentUnits() const;
         void setDocumentUnits(int32_t units);
 
+        // ---- 加工顺序 ----
+
+        /// 自定义加工顺序：图层 ID 列表，按加工先后排列。count=0 = 未自定义（跟随图层表顺序）。
+        void setMachiningLayerOrder(const uint32_t* layerIds, size_t count);
+        /// 取加工顺序。与 getProcessTargetLayers 同一约定：outLayerIds 传 nullptr 时只探长度。
+        /// @return 文档存在即返回 true（列表可以为空）
+        bool getMachiningLayerOrder(uint32_t* outLayerIds, size_t capacity, size_t* outCount) const;
+
         // ---- 群组 ----
 
         size_t groupCount() const;
@@ -266,11 +240,6 @@ namespace Fio
         uint32_t entityLayerId(uint64_t entityId) const;
         /// 获取图元的群组 ID（反序列化时填充），不存在返回 0
         uint64_t entityGroupId(uint64_t entityId) const;
-
-        // ---- 硬件 ----
-
-        void getHardware(AprHardwareInfo& out) const;
-        void setHardware(const AprHardwareInfo& hardware);
 
     private:
         friend AprDocumentData& syDocumentData(AprDocument& doc);

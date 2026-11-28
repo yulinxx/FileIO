@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -218,5 +219,146 @@ TEST(DxfBlockTest, NonUniformScaleTurnsCircleIntoEllipse)
     EXPECT_EQ(r.entities[0].type, Fio::EntityType::Ellipse);
     EXPECT_NEAR(r.entities[0].ellipse.rx, 6.0, 1e-9);
     EXPECT_NEAR(r.entities[0].ellipse.ry, 2.0, 1e-9);
+    removeFile(path);
+}
+
+// ---- 2026-11-22 块引用几何/图层修复回归 ----
+
+namespace
+{
+    uint32_t blockLayerIdByName(const Fio::FioParseResult& r, const char* name)
+    {
+        for (uint32_t i = 0; i < r.layerCount; ++i)
+        {
+            if (std::strcmp(r.layers[i].name, name) == 0)
+            {
+                return r.layers[i].sourceId;
+            }
+        }
+        return 0u;
+    }
+
+    /// IR 椭圆在参数 t 处的点（与 Engine 的 pointOnEllipse 同一公式）
+    void ellipsePoint(const Fio::EntityInfo& e, double t, double& x, double& y)
+    {
+        const double cr = std::cos(e.ellipse.rot);
+        const double sr = std::sin(e.ellipse.rot);
+        const double lx = e.ellipse.rx * std::cos(t);
+        const double ly = e.ellipse.ry * std::sin(t);
+        x = e.ellipse.cx + lx * cr - ly * sr;
+        y = e.ellipse.cy + lx * sr + ly * cr;
+    }
+}  // namespace
+
+TEST(DxfBlockTest, NestedInsertOnLayerZeroInheritsOuterInsertLayer)
+{
+    // OUTER 里引用 INNER 的 INSERT 在图层 "0"；顶层 OUTER 引用在图层 "PARTS"。
+    // DXF 规则：图层 "0" 随引用方走，且对嵌套逐层成立 —— INNER 的直线最终应落在 "PARTS"。
+    std::string blocks = blockWithLine("INNER");
+    blocks += "0\nBLOCK\n2\nOUTER\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n3\nOUTER\n1\n\n";
+    blocks += insertOf("INNER", 5.0, 0.0);
+    blocks += "0\nENDBLK\n";
+
+    std::string top = insertOf("OUTER", 0.0, 0.0);
+    const std::string layerZero = "8\n0\n";
+    top.replace(top.find(layerZero), layerZero.size(), "8\nPARTS\n");
+
+    const std::string path = writeDxf("apr_dxf_block_nested_layer.dxf", blocks, top);
+    ASSERT_FALSE(path.empty());
+
+    Fio::DxfParser parser;
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    ASSERT_EQ(r.entityCount, 1u);
+    const uint32_t partsId = blockLayerIdByName(r, "PARTS");
+    ASSERT_NE(partsId, 0u);
+    EXPECT_EQ(r.entities[0].layerSourceId, partsId);
+    removeFile(path);
+}
+
+TEST(DxfBlockTest, InsertWithNegativeExtrusionIsMirrored)
+{
+    // INSERT 的插入点在 OCS：挤出 (0,0,-1)（AutoCAD 镜像过的块引用）时 X 取反
+    std::string top = insertOf("BLK", 100.0, 0.0);
+    top += "210\n0.0\n220\n0.0\n230\n-1.0\n";
+
+    const std::string path = writeDxf("apr_dxf_block_insert_negz.dxf", blockWithLine("BLK"), top);
+    ASSERT_FALSE(path.empty());
+
+    Fio::DxfParser parser;
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    ASSERT_EQ(r.entityCount, 1u);
+    EXPECT_NEAR(r.entities[0].line.x1, -100.0, 1e-6);
+    EXPECT_NEAR(r.entities[0].line.x2, -110.0, 1e-6);
+    EXPECT_NEAR(r.entities[0].line.y1, 0.0, 1e-6);
+    removeFile(path);
+}
+
+TEST(DxfBlockTest, MirroredInsertKeepsRotatedEllipticArcInPlace)
+{
+    // 块内：圆心 (4,0)、长轴 (2,2)（45°）、ratio 0.5、参数 0→π/2 的椭圆弧；INSERT 以 sx=-1 镜像。
+    // 旧实现 rot += xf.rotation()、只互换端点：方向与弧段都错。这里直接校验两个端点落点。
+    std::string blocks;
+    blocks += "0\nBLOCK\n2\nELL\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n3\nELL\n1\n\n";
+    blocks += "0\nELLIPSE\n8\n0\n10\n4.0\n20\n0.0\n30\n0.0\n11\n2.0\n21\n2.0\n31\n0.0\n";
+    blocks += "40\n0.5\n41\n0.0\n42\n1.5707963267948966\n";
+    blocks += "0\nENDBLK\n";
+
+    const std::string path =
+        writeDxf("apr_dxf_block_mirror_ellipse.dxf", blocks, insertOf("ELL", 0.0, 0.0, -1.0, 1.0));
+    ASSERT_FALSE(path.empty());
+
+    Fio::DxfParser parser;
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    ASSERT_EQ(r.entityCount, 1u);
+    const Fio::EntityInfo& e = r.entities[0];
+    ASSERT_EQ(e.type, Fio::EntityType::Ellipse);
+
+    // 原弧端点：t=0 → (6,2)，t=π/2 → (3,1)；镜像后应为 (-6,2) 与 (-3,1)
+    double x = 0.0, y = 0.0;
+    ellipsePoint(e, e.ellipse.sa, x, y);
+    EXPECT_NEAR(x, -3.0, 1e-6);
+    EXPECT_NEAR(y, 1.0, 1e-6);
+    ellipsePoint(e, e.ellipse.ea, x, y);
+    EXPECT_NEAR(x, -6.0, 1e-6);
+    EXPECT_NEAR(y, 2.0, 1e-6);
+    // 弧段中点也必须在镜像位置（排除「端点对、走的是补弧」）
+    const double mid = 0.5 * (e.ellipse.sa + e.ellipse.ea);
+    ellipsePoint(e, mid, x, y);
+    const double c45 = std::cos(0.7853981633974483);
+    // 原中点 t=π/4：(4,0) + 2√2·cos45·(c45,c45) + √2·sin45·(-c45,c45)
+    const double ox = 4.0 + 2.0 * std::sqrt(2.0) * c45 * c45 - std::sqrt(2.0) * c45 * c45;
+    const double oy = 2.0 * std::sqrt(2.0) * c45 * c45 + std::sqrt(2.0) * c45 * c45;
+    EXPECT_NEAR(x, -ox, 1e-6);
+    EXPECT_NEAR(y, oy, 1e-6);
+    removeFile(path);
+}
+
+TEST(DxfBlockTest, NonUniformScaledArcInRotatedInsertKeepsItsSide)
+{
+    // 块内圆弧：圆心 (0,0)、r=2、0°→90°；INSERT sx=3, sy=1、旋转 180°。
+    // 正确结果：端点 (2,0)→(-6,0)、(0,2)→(0,-2)。旧实现按 xf.a 的符号判镜像，
+    // 旋转超过 90° 时参数整体偏 π，弧跑到对侧。
+    std::string blocks;
+    blocks += "0\nBLOCK\n2\nARC1\n70\n0\n10\n0.0\n20\n0.0\n30\n0.0\n3\nARC1\n1\n\n";
+    blocks += "0\nARC\n8\n0\n10\n0.0\n20\n0.0\n30\n0.0\n40\n2.0\n50\n0.0\n51\n90.0\n";
+    blocks += "0\nENDBLK\n";
+
+    const std::string path =
+        writeDxf("apr_dxf_block_scaled_arc.dxf", blocks, insertOf("ARC1", 0.0, 0.0, 3.0, 1.0, 180.0));
+    ASSERT_FALSE(path.empty());
+
+    Fio::DxfParser parser;
+    const Fio::FioParseResult r = parser.parseToIR(path.c_str());
+    ASSERT_EQ(r.entityCount, 1u);
+    const Fio::EntityInfo& e = r.entities[0];
+    ASSERT_EQ(e.type, Fio::EntityType::Ellipse);
+
+    double x = 0.0, y = 0.0;
+    ellipsePoint(e, e.ellipse.sa, x, y);
+    EXPECT_NEAR(x, -6.0, 1e-6);
+    EXPECT_NEAR(y, 0.0, 1e-6);
+    ellipsePoint(e, e.ellipse.ea, x, y);
+    EXPECT_NEAR(x, 0.0, 1e-6);
+    EXPECT_NEAR(y, -2.0, 1e-6);
     removeFile(path);
 }

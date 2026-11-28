@@ -15,9 +15,8 @@ namespace Eg
 namespace Fio
 {
     // 兼容别名：Main 侧 IImportReader / IExportWriter 等仍使用 Fio::VecAprEntityPtr。
-    // 仅为类型别名（using），无 ABI 影响；纯虚 parse()/write() 已随
-    // ParseResult/WriteResult 一并内迁至 Src/Internal（ILegacyParser/ILegacyWriter），
-    // 不再经导出接口携带 STL 跨越 DLL 边界。
+    // 仅为类型别名（using），无 ABI 影响。导入只有 parseToIR 一条链路（旧 ILegacyParser::parse
+    // 已删除）；导出仍经 ILegacyWriter::write（见 ILegacyTypes.h）。
     using VecAprEntityPtr = std::vector<std::unique_ptr<Eg::AprEntity>>;
 
     class FILEIO_API IFileParser
@@ -56,5 +55,15 @@ namespace Fio
         /// 已知选项：
         ///   "importFillAsOutline" — "true"/"false"，是否把纯填充色块导入为轮廓线
         virtual void setOption(const char* /*key*/, const char* /*value*/) {}
+
+        /// 最近一次 parseToIR 的失败原因（UTF-8，可选覆写）。
+        ///
+        /// FioParseResult 是冻结的 POD，装不下错误文本；解析器能说清原因时（如 DXF 版本/代码页
+        /// 不匹配）经此透出，FileIOManager::importToIR 把它写进 errorBuffer。
+        /// 返回 nullptr 或空串表示没有更具体的原因。
+        virtual const char* lastError() const
+        {
+            return nullptr;
+        }
     };
 }  // namespace Fio

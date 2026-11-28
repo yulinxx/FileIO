@@ -48,8 +48,6 @@ namespace Fio
                 return apr::proto::ENTITY_BEZIER;
             case Eg::EType::SPLINE:
                 return apr::proto::ENTITY_SPLINE;
-            case Eg::EType::NURBS:
-                return apr::proto::ENTITY_NURBS;
             case Eg::EType::SMARTLINE:
                 return apr::proto::ENTITY_SMARTLINE;
             case Eg::EType::TEXT:
@@ -93,8 +91,6 @@ namespace Fio
                 return Eg::EType::BEZIER;
             case apr::proto::ENTITY_SPLINE:
                 return Eg::EType::SPLINE;
-            case apr::proto::ENTITY_NURBS:
-                return Eg::EType::NURBS;
             case apr::proto::ENTITY_SMARTLINE:
                 return Eg::EType::SMARTLINE;
             case apr::proto::ENTITY_TEXT:
@@ -193,8 +189,7 @@ namespace Fio
         out->set_name(entity.name());
         out->set_visible(entity.visible());
         out->set_locked(entity.locked());
-        // 覆盖色（含 alpha）：仅当图元本来就有覆盖色时写 optional 字段；
-        // 缺失表示跟随图层颜色，与旧文件语义一致
+        // 覆盖色（含 alpha）：仅当图元本来就有覆盖色时写 optional 字段；缺失表示跟随图层颜色
         if (const auto override = entity.overrideColor(); override.has_value())
         {
             out->set_override_argb(detail::colorToArgb(*override));
@@ -293,32 +288,6 @@ namespace Fio
         {
             const auto* spl = static_cast<const Eg::AprNurbs*>(&entity);
             auto* data = out->mutable_spline_data();
-            data->set_degree(spl->nDegree);
-            data->mutable_knots()->Reserve(static_cast<int>(spl->knotRef().size()));
-            data->mutable_weights()->Reserve(static_cast<int>(spl->weightRef().size()));
-            data->mutable_control_points()->Reserve(static_cast<int>(spl->controlPointRef().size()));
-            for (double k : spl->knotRef())
-            {
-                data->add_knots(k);
-            }
-            for (double w : spl->weightRef())
-            {
-                data->add_weights(w);
-            }
-            for (const auto& cp : spl->controlPointRef())
-            {
-                toProtoVec2(cp, data->add_control_points());
-            }
-            break;
-        }
-
-        case Eg::EType::NURBS:
-        {
-            // legacy 兼容：AprNurbs 的构造函数把 eType 设为 SPLINE，正常 UI 不会产出
-            // NURBS 类型。这里保留 NURBS 分支，用于读取早期/外部写出的 ENTITY_NURBS。
-            // 数据结构与 SplineData 相同，但写入 nurbs_data 以保持类型一致。
-            const auto* spl = static_cast<const Eg::AprNurbs*>(&entity);
-            auto* data = out->mutable_nurbs_data();
             data->set_degree(spl->nDegree);
             data->mutable_knots()->Reserve(static_cast<int>(spl->knotRef().size()));
             data->mutable_weights()->Reserve(static_cast<int>(spl->weightRef().size()));
@@ -437,7 +406,6 @@ namespace Fio
             // 3D 网格图元序列化：顶点、法线、材质属性
             const auto* mesh = static_cast<const Eg::AprMeshEntity*>(&entity);
             auto* data = out->mutable_mesh_data();
-            data->set_name(mesh->name());
 
             data->mutable_vertices()->Reserve(static_cast<int>(mesh->vertices.size()));
             data->mutable_normals()->Reserve(static_cast<int>(mesh->normals.size()));
@@ -659,49 +627,6 @@ namespace Fio
             break;
         }
 
-        case Eg::EType::NURBS:
-        {
-            // legacy 兼容：早期文件可能写出 ENTITY_NURBS + nurbs_data。
-            // AprNurbs 构造后 eType 会被归一为 SPLINE，重新保存时自然写成 SplineData。
-            auto spl = std::make_unique<Eg::AprNurbs>();
-            if (protoEntity.has_nurbs_data())
-            {
-                const auto& nd = protoEntity.nurbs_data();
-                spl->nDegree = nd.degree();
-
-                const int knotCount = nd.knots_size();
-                const int weightCount = nd.weights_size();
-                const int cpCount = nd.control_points_size();
-
-                if (knotCount > 0)
-                {
-                    spl->reserveKnots(static_cast<size_t>(knotCount));
-                    for (int j = 0; j < knotCount; ++j)
-                    {
-                        spl->addKnot(nd.knots(j));
-                    }
-                }
-                if (weightCount > 0)
-                {
-                    spl->reserveWeights(static_cast<size_t>(weightCount));
-                    for (int j = 0; j < weightCount; ++j)
-                    {
-                        spl->addWeight(nd.weights(j));
-                    }
-                }
-                if (cpCount > 0)
-                {
-                    spl->reserveControlPoints(static_cast<size_t>(cpCount));
-                    for (int j = 0; j < cpCount; ++j)
-                    {
-                        spl->addControlPoint(fromProtoVec2(nd.control_points(j)));
-                    }
-                }
-            }
-            result = std::move(spl);
-            break;
-        }
-
         case Eg::EType::SMARTLINE:
         {
             auto smart = std::make_unique<Eg::AprSmartLine>();
@@ -763,16 +688,9 @@ namespace Fio
                 const auto& qrd = protoEntity.qrcode_data();
                 qr->setData(qrd.data().c_str());
                 qr->dModuleSize = qrd.module_size();
-                // 旧文件无 ecc/border 字段：回落实体默认（M / 4），保持向后兼容
-                if (qrd.has_ecc())
-                {
-                    const int ecc = qrd.ecc();
-                    qr->setEcc(ecc >= 0 && ecc <= 3 ? static_cast<Eg::QrEcc>(ecc) : Eg::QrEcc::Medium);
-                }
-                if (qrd.has_border_size())
-                {
-                    qr->setBorderSize(qrd.border_size());
-                }
+                const int ecc = qrd.ecc();
+                qr->setEcc(ecc >= 0 && ecc <= 3 ? static_cast<Eg::QrEcc>(ecc) : Eg::QrEcc::Medium);
+                qr->setBorderSize(qrd.border_size());
             }
             result = std::move(qr);
             break;
@@ -881,24 +799,10 @@ namespace Fio
                 entity2d.bClosed = protoEntity.closed();
                 entity2d.bCCW = protoEntity.ccw();
             }
-            // 网格名称历史上冗余写在 mesh_data.name（写入侧继续保留以兼容旧读取方）：
-            // 读取时优先取非空的 mesh_data.name，缺失时回落到公共 name 块，
-            // 这样只更新 mesh_data.name 的旧档也能读回正确名称。
-            const bool preferMeshName = result->eType == Eg::EType::MESH && protoEntity.has_mesh_data() &&
-                !protoEntity.mesh_data().name().empty();
-            result->setName(
-                preferMeshName ? protoEntity.mesh_data().name().c_str() : protoEntity.name().c_str());
-            // 旧文件没有这两个字段：保持 AprEntity 构造默认值（visible=true / locked=false）
-            if (protoEntity.has_visible())
-            {
-                result->setVisible(protoEntity.visible());
-            }
-            if (protoEntity.has_locked())
-            {
-                result->setLocked(protoEntity.locked());
-            }
-            // 覆盖色：旧文件没有该字段 → 保持跟随图层色；
-            // 存在时恢复覆盖色（含 alpha，历史零值按不透明兜底）
+            result->setName(protoEntity.name().c_str());
+            result->setVisible(protoEntity.visible());
+            result->setLocked(protoEntity.locked());
+            // 覆盖色：字段缺失 = 跟随图层色；存在时原样恢复（含 alpha）
             if (protoEntity.has_override_argb())
             {
                 result->setOverrideColor(detail::argbToColor(protoEntity.override_argb()));
@@ -906,7 +810,7 @@ namespace Fio
 
             // 回填包围盒缓存，跳过 computeBBox()。
             // 必须放在最后：上方各类型分支构造几何时会 setModified() 失效缓存，
-            // 先回填会被冲掉。字段缺失（旧文件）时走现算路径。
+            // 先回填会被冲掉。字段缺失时走现算路径。
             if (protoEntity.has_cached_bbox())
             {
                 const auto& bboxData = protoEntity.cached_bbox();

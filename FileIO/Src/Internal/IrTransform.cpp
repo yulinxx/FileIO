@@ -361,19 +361,23 @@ namespace Fio
                 return;
             }
 
-            // 圆角 a 对应的椭圆参数 t 满足 tan t = (sy*sin a)/(sx*cos a)；
-            // 缩放为负（镜像）时符号自然带进来。
-            const double sgnX = (xf.a >= 0.0) ? 1.0 : -1.0;
-            const double sgnY = (xf.det() >= 0.0) ? sgnX : -sgnX;
-            double t0 = std::atan2(sgnY * std::sin(sa), sgnX * std::cos(sa));
-            double t1 = std::atan2(sgnY * std::sin(ea), sgnX * std::cos(ea));
-            if (xf.det() < 0.0)
+            // 椭圆长轴方向 û = L·e1/|L·e1|（即 rot），L·e2 = ±|L·e2|·R90(û)，符号就是 det 的符号
+            // （INSERT 是「先缩放再旋转」，两列正交）。所以圆上角度 a 处的点
+            //     L·(r cos a, r sin a) = rx·cos a·û + ry·(±sin a)·R90(û)
+            // 正好是椭圆参数 t = a（det>0）或 t = -a（det<0）处的点。
+            // 旧实现按 xf.a 的符号判断 X 是否镜像，INSERT 旋转超过 90° 时 xf.a<0，
+            // 参数整体偏了 π —— 非等比缩放块里的圆弧会跑到对侧。
+            if (xf.det() >= 0.0)
             {
-                // 镜像把逆时针变成顺时针，交换端点恢复「逆时针从 sa 到 ea」的约定
-                std::swap(t0, t1);
+                info.ellipse.sa = sa;
+                info.ellipse.ea = ea;
             }
-            info.ellipse.sa = t0;
-            info.ellipse.ea = t1;
+            else
+            {
+                // 镜像：参数取负后走向变成顺时针，再互换端点恢复「逆时针从 sa 到 ea」
+                info.ellipse.sa = -ea;
+                info.ellipse.ea = -sa;
+            }
         }
     }  // namespace
 
@@ -451,22 +455,48 @@ namespace Fio
             {
                 warnings.emplace_back("Ellipse under non-uniform scale is approximated");
             }
+            // 按椭圆自身的长/短轴方向变换，而不是套用变换矩阵的列：
+            //   长轴 u = (cos rot, sin rot)，短轴 v = R90(u)；新长轴 = L·u，新短轴 = L·v。
+            // 相似变换下这是精确解：
+            //   - det>0：参数 t 不变；
+            //   - det<0（镜像）：L·v 指向 R90(L·u) 的反侧，t 处的点等于新椭圆参数 -t 处的点，
+            //     起止参数取负并互换，维持「逆时针从 sa 到 ea」。
+            // 旧实现是 rot += xf.rotation() 且镜像时只互换端点：镜像块里斜放的椭圆方向错、
+            // 椭圆弧落在错误的一侧。
+            const double cr = std::cos(info.ellipse.rot);
+            const double sr = std::sin(info.ellipse.rot);
+            double ux = cr;
+            double uy = sr;
+            double vx = -sr;
+            double vy = cr;
+            xf.applyVector(ux, uy);
+            xf.applyVector(vx, vy);
             xf.applyPoint(info.ellipse.cx, info.ellipse.cy);
-            info.ellipse.rx *= sx;
-            info.ellipse.ry *= sy;
-            info.ellipse.rot += xf.rotation();
+            info.ellipse.rx *= std::sqrt(ux * ux + uy * uy);
+            info.ellipse.ry *= std::sqrt(vx * vx + vy * vy);
+            info.ellipse.rot = std::atan2(uy, ux);
             if (xf.det() < 0.0)
             {
-                std::swap(info.ellipse.sa, info.ellipse.ea);
+                const double sa = info.ellipse.sa;
+                info.ellipse.sa = -info.ellipse.ea;
+                info.ellipse.ea = -sa;
             }
             break;
         }
 
         case EntityType::Text:
+        {
+            // 文字方向取「基线方向向量」变换后的方位角：镜像时 rotation() 给的是 X 列的方向，
+            // 直接相加会把文字转到相反方向（例如 30° 的字在左右镜像后应为 150°，而不是 210°）。
+            // 字形本身的镜像无法用 IR 表达，只保证基线方向与位置正确。
+            double dx = std::cos(info.text.a);
+            double dy = std::sin(info.text.a);
+            xf.applyVector(dx, dy);
             xf.applyPoint(info.text.x, info.text.y);
             info.text.h *= sy;
-            info.text.a += xf.rotation();
+            info.text.a = std::atan2(dy, dx);
             break;
+        }
 
         case EntityType::BarCode:
             xf.applyPoint(info.text.x, info.text.y);
