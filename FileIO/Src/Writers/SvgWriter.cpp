@@ -9,6 +9,9 @@
 #include "Engine2D/AprEntity/AprBezier2.h"
 #include "Engine2D/AprEntity/AprNurbs.h"
 #include "Engine2D/AprEntity/AprSmartLine.h"
+#include "Engine2D/AprEntity/AprPath.h"
+#include "Engine2D/Geometry/Geo2DPath.h"
+#include "Engine2D/Geo/GeometryContext.h"
 #include "Engine/Layer/AprLayer.h"
 
 #include "Ut/BBox2d.h"
@@ -293,6 +296,31 @@ namespace Fio
                         break;
                     }
                 }
+                ++exported;
+                break;
+            }
+            case Eg::EType::PATH:
+            {
+                const auto* path = static_cast<const Eg::AprPath*>(entity.get());
+                Ut::Vec2dVector pts = Eg::Geo2DPath::toPolyline(entity.get(), Eg::GeometryContext{});
+                if (pts.size() < 2)
+                {
+                    break;
+                }
+                if (path && path->bClosed && pts.size() > 2 && (pts.front() - pts.back()).length() < 1e-6)
+                {
+                    pts.pop_back();
+                }
+                body << "<polyline " << attrs << " points=\"";
+                for (const auto& pt : pts)
+                {
+                    body << (pt.x() + offsetX) << ',' << (offsetY - pt.y()) << ' ';
+                }
+                if (path && path->bClosed)
+                {
+                    body << (pts.front().x() + offsetX) << ',' << (offsetY - pts.front().y()) << ' ';
+                }
+                body << "\"/>\n";
                 ++exported;
                 break;
             }

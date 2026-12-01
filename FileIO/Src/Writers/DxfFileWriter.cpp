@@ -10,6 +10,9 @@
 #include "Engine2D/AprEntity/AprBezier2.h"
 #include "Engine2D/AprEntity/AprNurbs.h"
 #include "Engine2D/AprEntity/AprSmartLine.h"
+#include "Engine2D/AprEntity/AprPath.h"
+#include "Engine2D/Geometry/Geo2DPath.h"
+#include "Engine2D/Geo/GeometryContext.h"
 #include "Engine2D/AprEntity/AprText.h"
 
 #include "Log/AprLogger.h"
@@ -608,6 +611,30 @@ namespace Fio
                     default:
                         break;
                     }
+                }
+                ++exported;
+                break;
+            }
+            case Eg::EType::PATH:
+            {
+                const auto* path = static_cast<const Eg::AprPath*>(entity.get());
+                Ut::Vec2dVector pts = Eg::Geo2DPath::toPolyline(entity.get(), Eg::GeometryContext{});
+                if (pts.size() < 2)
+                {
+                    break;
+                }
+                // 去掉闭合重复点，LWPOLYLINE 用 flag 70 表示闭合
+                if (path && path->bClosed && pts.size() > 2 && (pts.front() - pts.back()).length() < 1e-6)
+                {
+                    pts.pop_back();
+                }
+                writeEntityHeader(out, "LWPOLYLINE", entity.get());
+                writePair(out, 90, static_cast<int>(pts.size()));
+                writePair(out, 70, (path && path->bClosed) ? 1 : 0);
+                for (const auto& pt : pts)
+                {
+                    writePair(out, 10, pt.x());
+                    writePair(out, 20, pt.y());
                 }
                 ++exported;
                 break;

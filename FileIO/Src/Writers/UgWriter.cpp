@@ -9,6 +9,9 @@
 #include "Engine2D/AprEntity/AprBezier2.h"
 #include "Engine2D/AprEntity/AprNurbs.h"
 #include "Engine2D/AprEntity/AprSmartLine.h"
+#include "Engine2D/AprEntity/AprPath.h"
+#include "Engine2D/Geometry/Geo2DPath.h"
+#include "Engine2D/Geo/GeometryContext.h"
 
 #ifndef _USE_MATH_DEFINES
     #define _USE_MATH_DEFINES
@@ -308,6 +311,34 @@ namespace Fio
                 for (size_t si = 0; si < smartLine->segmentCount(); ++si)
                 {
                     addEntityToIges(out, smartLine->segment(si), dirSeq, paramSeq);
+                }
+                break;
+            }
+            case Eg::EType::PATH:
+            {
+                const auto* path = static_cast<const Eg::AprPath*>(entity);
+                Ut::Vec2dVector pts = Eg::Geo2DPath::toPolyline(entity, Eg::GeometryContext{});
+                if (pts.size() < 2)
+                {
+                    break;
+                }
+                if (path && path->bClosed && pts.size() > 2 && (pts.front() - pts.back()).length() < 1e-6)
+                {
+                    pts.pop_back();
+                }
+                if (path && path->bClosed && !pts.empty())
+                {
+                    pts.push_back(pts.front());
+                }
+                for (size_t i = 1; i < pts.size(); ++i)
+                {
+                    std::ostringstream params;
+                    params << ",1,1," << igesDouble(pts[i - 1].x()) << ","
+                           << igesDouble(pts[i - 1].y()) << "," << igesDouble(0.0) << ","
+                           << igesDouble(pts[i].x()) << "," << igesDouble(pts[i].y()) << ","
+                           << igesDouble(0.0) << ";";
+                    writeDirectoryEntry(out, dirSeq, 116, paramSeq + 1, 1);
+                    writeParameterLine(out, 116, params.str(), paramSeq, true);
                 }
                 break;
             }

@@ -8,6 +8,9 @@
 #include "Engine2D/AprEntity/AprBezier2.h"
 #include "Engine2D/AprEntity/AprNurbs.h"
 #include "Engine2D/AprEntity/AprSmartLine.h"
+#include "Engine2D/AprEntity/AprPath.h"
+#include "Engine2D/Geometry/Geo2DPath.h"
+#include "Engine2D/Geo/GeometryContext.h"
 
 #ifndef _USE_MATH_DEFINES
     #define _USE_MATH_DEFINES
@@ -266,6 +269,30 @@ namespace Fio
                     default:
                         break;
                     }
+                }
+                ++exported;
+                break;
+            }
+            case Eg::EType::PATH:
+            {
+                const auto* path = static_cast<const Eg::AprPath*>(entity.get());
+                Ut::Vec2dVector pts = Eg::Geo2DPath::toPolyline(entity.get(), Eg::GeometryContext{});
+                if (pts.size() < 2)
+                {
+                    break;
+                }
+                if (path && path->bClosed && pts.size() > 2 && (pts.front() - pts.back()).length() < 1e-6)
+                {
+                    pts.pop_back();
+                }
+                hpgl << "PU" << toPlu(pts.front().x()) << ',' << toPlu(pts.front().y()) << ";\n";
+                for (size_t pi = 1; pi < pts.size(); ++pi)
+                {
+                    hpgl << "PD" << toPlu(pts[pi].x()) << ',' << toPlu(pts[pi].y()) << ";\n";
+                }
+                if (path && path->bClosed)
+                {
+                    hpgl << "PD" << toPlu(pts.front().x()) << ',' << toPlu(pts.front().y()) << ";\n";
                 }
                 ++exported;
                 break;
