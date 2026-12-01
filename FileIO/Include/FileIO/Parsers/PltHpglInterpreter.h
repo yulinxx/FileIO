@@ -380,18 +380,11 @@ namespace Fio
                 return;
             }
 
-            // 单点 → 输出 Point（不占 extension 空间）
+            // 单点（只有 PD 记录的落笔位置、没有任何移动）不构成几何：
+            // HPGL 的 PD 本身不画点，CI/AA/EA 等命令在发出前会 flush 掉这段
+            // 占位顶点，若在此产出 Point 就会给每个圆/弧多出一个杂散点图元。
             if (m_polylinePoints.size() == 1)
             {
-                EntityInfo info{};
-                info.type = EntityType::Point;
-                info.sourceId = static_cast<uint64_t>(m_outEntities.size());
-                info.visible = true;
-                info.layerSourceId = m_layerResolver ? m_layerResolver(m_polylinePen) : 0;
-                Ut::Vec2d p = m_polylinePoints[0] * m_scale;
-                info.line.x1 = p.x();
-                info.line.y1 = p.y();
-                m_outEntities.push_back(info);
                 m_polylinePoints.clear();
                 return;
             }
