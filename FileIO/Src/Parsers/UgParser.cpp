@@ -7,6 +7,7 @@
 
 #include "Log/AprLogger.h"
 
+#include <algorithm>
 #include <cctype>
 #include <cmath>
 #include <cstring>
@@ -173,6 +174,8 @@ namespace Fio
         }
 
         // ---- 3. 预建「参数行号 → 参数文本」映射（参数段 P） ----
+        // 只保留前 72 列数据区：第 73 列是段字母 'P'，74-80 列是行号，
+        // 它们不是参数内容，若原样参与分词会在末个参数后拼出垃圾字符。
         std::vector<std::string> paramLines;  // index = 行号 - 1
         bool inParam = false;
         for (const std::string& l : lines)
@@ -193,7 +196,7 @@ namespace Fio
             }
             if (inParam)
             {
-                paramLines.push_back(l);
+                paramLines.push_back(l.substr(0, kIgesSectionCol));
             }
         }
 
@@ -206,7 +209,29 @@ namespace Fio
                 warnings.emplace_back("IGES entity has invalid param line: type=" + std::to_string(ent.type));
                 continue;
             }
-            const std::vector<double> p = parseParamTokens(paramLines[paramLine - 1]);
+
+            // 一个图元的参数可能跨多行 P 记录（每行只有 72 列），直到分号结束。
+            // 只取首行会把折线（106）等长参数记录截断成半截数据，所以这里按行拼接，
+            // 遇到 ';' 立即停止，避免把后续图元的参数一起吞进来。
+            std::string paramText = paramLines[static_cast<size_t>(paramLine - 1)];
+            if (paramText.find(';') == std::string::npos)
+            {
+                for (int line = paramLine + 1; line <= static_cast<int>(paramLines.size()); ++line)
+                {
+                    paramText += paramLines[static_cast<size_t>(line - 1)];
+                    if (paramText.find(';') != std::string::npos)
+                    {
+                        break;
+                    }
+                }
+            }
+            const size_t semi = paramText.find(';');
+            if (semi != std::string::npos)
+            {
+                paramText.resize(semi);
+            }
+
+            const std::vector<double> p = parseParamTokens(paramText);
 
             EntityInfo info;
             info.type = EntityType::Unknown;
@@ -230,25 +255,37 @@ namespace Fio
             }
             case kEntityCircularArc:
             {
-                // 100 圆弧参数：ZT(1) X1(2) Y1(3) X2(4) Y2(5) X3(6) Y3(7) XC(8) YC(9)
-                // 其中 X1..Y3 为端点与中点（用于定圆心），XC/YC 为圆心，半径=sqrt((X1-XC)^2+(Y1-YC)^2)
-                if (p.size() < 9)
+                // 100 圆弧参数（IGES 5.3）：ZT(1) XC(2) YC(3) X1(4) Y1(5) X2(6) Y2(7)
+                // (XC,YC) 为圆心，(X1,Y1) 为起点，(X2,Y2) 为终点；起止点重合表示整圆。
+                if (p.size() < 7)
                 {
+                    warnings.emplace_back("IGES arc has too few parameters");
                     break;
                 }
-                const double cx = p[7];
-                const double cy = p[8];
-                const double x1 = p[1];
-                const double y1 = p[2];
+                const double cx = p[1];
+                const double cy = p[2];
+                const double x1 = p[3];
+                const double y1 = p[4];
+                const double x2 = p[5];
+                const double y2 = p[6];
                 const double r = std::sqrt((x1 - cx) * (x1 - cx) + (y1 - cy) * (y1 - cy));
-                const double startAngle = std::atan2(y1 - cy, x1 - cx);
-                const double endAngle = std::atan2(p[3] - cy, p[4] - cx);
+
                 info.type = EntityType::Arc;
                 info.arc.cx = cx;
                 info.arc.cy = cy;
                 info.arc.r = r;
-                info.arc.sa = startAngle;
-                info.arc.ea = endAngle;
+                info.arc.sa = std::atan2(y1 - cy, x1 - cx);
+                info.arc.ea = std::atan2(y2 - cy, x2 - cx);
+
+                // 起止点重合 = 整圆，Arc 的 sa==ea 在 IR 里会被当成零扫掠，必须降级成 Circle。
+                const double gap = std::sqrt((x2 - x1) * (x2 - x1) + (y2 - y1) * (y2 - y1));
+                if (gap < 1e-9 * std::max(1.0, r))
+                {
+                    info.type = EntityType::Circle;
+                    info.circle.cx = cx;
+                    info.circle.cy = cy;
+                    info.circle.r = r;
+                }
                 break;
             }
             case kEntityPoint:
@@ -267,21 +304,38 @@ namespace Fio
             }
             case kEntityCopiousData:
             {
-                // 106 折线（点序列）：Z(1) ... IP 类型(2) ... X(3) Y(4) ... 由 N(某字段) 决定点数
-                // 简化处理：收集从第 4 个 token 起的所有成对坐标作为折线顶点。
+                // 106 折线（点序列）：IP(1) N(2) 坐标(3...)
+                // IP=1 为二维点对 (x,y)，IP>=2 为三维点 (x,y,z)，下游只取 X/Y。
+                // 此前按「跳过 3 个 token、固定点对」解析会整体错位，且忽略 N 把控制点也连进轮廓。
                 if (p.size() < 4)
                 {
                     break;
                 }
-                std::vector<double> pts;
-                for (std::size_t i = 3; i + 1 < p.size(); i += 2)
-                {
-                    pts.push_back(p[i]);
-                    pts.push_back(p[i + 1]);
-                }
-                if (pts.size() < 4)
+                const int ip = static_cast<int>(p[0]);
+                const std::size_t stride = (ip >= 2) ? 3u : 2u;
+                if (p.size() < 2 + stride * 2)
                 {
                     break;
+                }
+
+                std::size_t pointCount = (p.size() - 2) / stride;
+                // N 是权威点数；它与实际 token 数不一致时取较小值，避免越界读。
+                const long long declared = static_cast<long long>(p[1]);
+                if (declared > 0 && static_cast<std::size_t>(declared) < pointCount)
+                {
+                    pointCount = static_cast<std::size_t>(declared);
+                }
+                if (pointCount < 2)
+                {
+                    break;
+                }
+
+                std::vector<double> pts;
+                pts.reserve(pointCount * 2);
+                for (std::size_t i = 0; i < pointCount; ++i)
+                {
+                    pts.push_back(p[2 + i * stride]);
+                    pts.push_back(p[3 + i * stride]);
                 }
                 info.type = EntityType::Polyline;
                 info.vertexCount = static_cast<uint32_t>(pts.size() / 2);

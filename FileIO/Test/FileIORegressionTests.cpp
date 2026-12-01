@@ -445,9 +445,10 @@ namespace
         content += igesLine("     100       0", 'D', 4) + "\n";
         content += igesLine("     116       3", 'D', 5) + "\n";
         content += igesLine("     116       0", 'D', 6) + "\n";
-        // 参数段：110 直线 (0,0)->(10,10)；100 圆弧 = 圆心(0,0) 半径10
+        // 参数段：110 直线 (0,0)->(10,10)；100 圆弧 = 圆心(0,0) 起点(10,0) 终点(0,10)
+        // IGES 100 的参数顺序是 ZT, XC, YC, X1, Y1, X2, Y2（不是把圆心放在末尾）
         content += igesLine("110,0.,0.,0.,10.,10.,10.;", 'P', 1) + "\n";
-        content += igesLine("100,0.,10.,0.,0.,10.,-10.,0.,0.,0.;", 'P', 2) + "\n";
+        content += igesLine("100,0.,0.,0.,10.,0.,0.,10.;", 'P', 2) + "\n";
         content += igesLine("116,0.,5.,5.,0.;", 'P', 3) + "\n";
         // 终止段
         content += igesLine("S      1G      1D      6P      3", 'T', 1) + "\n";
@@ -489,11 +490,13 @@ TEST(FileIORegressionTest, IgesParser_LineArcPoint)
     EXPECT_DOUBLE_EQ(result.entities[0].line.x2, 10.0);
     EXPECT_DOUBLE_EQ(result.entities[0].line.y2, 10.0);
 
-    // 圆弧: type=Arc, 圆心(0,0) 半径10
+    // 圆弧: type=Arc, 圆心(0,0) 半径10，起点角 0°，终点角 90°
     EXPECT_EQ(result.entities[1].type, Fio::EntityType::Arc);
     EXPECT_DOUBLE_EQ(result.entities[1].arc.cx, 0.0);
     EXPECT_DOUBLE_EQ(result.entities[1].arc.cy, 0.0);
     EXPECT_NEAR(result.entities[1].arc.r, 10.0, 1e-6);
+    EXPECT_NEAR(result.entities[1].arc.sa, 0.0, 1e-9);
+    EXPECT_NEAR(result.entities[1].arc.ea, 3.14159265358979323846 / 2.0, 1e-9);
 
     // 点: type=Point, (5,5)
     EXPECT_EQ(result.entities[2].type, Fio::EntityType::Point);
