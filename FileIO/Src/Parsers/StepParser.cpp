@@ -17,6 +17,14 @@
     #include "GeoModelCore/TopoShape.h"
 #endif
 
+// 先止血：STEP 导入链路暂不作为可用能力对外承诺。默认保留 FileParserFactory
+// 注册（UI 仍能列出 .stp/.step 并进入统一导入流程），但 parseToIR 统一返回
+// 明确的“未实现”失败原因，并计入失败/告警，避免调用方把空结果误判成文件无几何。
+// 待 STEP 导入验收通过后，构建时定义 APR_STEP_IMPORT_ENABLED=1 即可恢复下方实现。
+#ifndef APR_STEP_IMPORT_ENABLED
+    #define APR_STEP_IMPORT_ENABLED 0
+#endif
+
 namespace Fio
 {
     // ========================================================================
@@ -31,14 +39,16 @@ namespace Fio
         // 统一缓冲区管理（与 DxfParser/StlParser 一致）
         IrPublisher& pub = IrPublisher::threadLocal();
         pub.reset();
+        m_lastError[0] = '\0';
 
         if (!filePath || !std::filesystem::exists(std::filesystem::u8path(filePath)))
         {
+            std::snprintf(m_lastError, sizeof(m_lastError), "STEP 解析失败：文件不存在");
             APR_ERRORF("[StepParser] parseToIR: file not found: %s", filePath ? filePath : "");
             return FioParseResult{};
         }
 
-#if defined(FILEIO_HAS_GEOMODELCORE) && defined(GMC_ENABLE_STEP_IO)
+#if APR_STEP_IMPORT_ENABLED && defined(FILEIO_HAS_GEOMODELCORE) && defined(GMC_ENABLE_STEP_IO)
         try
         {
             const auto t0 = std::chrono::steady_clock::now();
@@ -192,9 +202,13 @@ namespace Fio
             return FioParseResult{};
         }
 #else
-        APR_WARN("[StepParser] parseToIR: STEP import unavailable (rebuild with BUILD_GEOMODELCORE=ON and "
-                "GMC_ENABLE_STEP_IO)");
-        return FioParseResult{};
+        // 明确告知“未实现”，并把告警计入 FioParseResult；FileIOManager 会据此
+        // 返回失败，并把 lastError() 写进调用方错误缓冲区。
+        std::snprintf(m_lastError, sizeof(m_lastError),
+            "STEP 解析未实现：当前构建未启用 STEP 导入（.stp/.step）");
+        pub.warnings().push_back("STEP import is not implemented");
+        APR_WARNF("[StepParser] parseToIR: STEP import not implemented: %s", filePath ? filePath : "");
+        return pub.publish("STEP");
 #endif
     }
 }  // namespace Fio

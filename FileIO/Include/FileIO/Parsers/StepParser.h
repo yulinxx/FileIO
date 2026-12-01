@@ -41,5 +41,15 @@ namespace Fio
         // 输出中立 IR，跨 DLL 安全
         // STEP 投影为 2D Polyline，顶点数据存入 extensionBlob
         FioParseResult parseToIR(const char* filePath) override;
+
+        /// 最近一次 parseToIR 的失败原因；成功时为空串
+        const char* lastError() const override
+        {
+            return m_lastError;
+        }
+
+    private:
+        // 定长缓冲而非 std::string：与 DxfParser 口径一致，避免跨 DLL STL 成员布局问题
+        char m_lastError[256] = {};
     };
 }  // namespace Fio

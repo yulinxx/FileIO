@@ -869,3 +869,27 @@ TEST(DxfParserTest, ArcStartEndAnglesSurviveImport)
     // 跨 0° 的弧：ea < sa 是合法的 IR 表达，由消费侧规整
     EXPECT_LT(e.arc.ea, e.arc.sa);
 }
+
+// ============================================================================
+// STEP（先止血：保留注册，但明确返回“未实现”失败原因）
+// ============================================================================
+
+TEST(StepParserTest, KeepsRegistrationButFailsWithExplicitNotImplemented)
+{
+    // 注册必须保留：UI / canImport 仍能识别 .stp/.step
+    ASSERT_TRUE(Fio::FileParserFactory::instance().hasParser(Fio::FileFormat::STEP));
+
+    const auto path = pcTempPath("apr_step_not_implemented.step");
+    ASSERT_TRUE(pcWriteText(path,
+        "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION((''),'2;1');\nENDSEC;\nDATA;\nENDSEC;\nEND-ISO-10303-21;\n"));
+
+    Fio::FileIOManager mgr;
+    Fio::FioParseResult r{};
+    char err[512] = {};
+    const bool ok = mgr.importToIR(path.string().c_str(), Fio::FileFormat::STEP, &r, err, sizeof(err));
+    pcRemoveFile(path);
+
+    EXPECT_FALSE(ok);
+    EXPECT_EQ(r.entityCount, 0u);
+    EXPECT_NE(std::string(err).find("STEP 解析未实现"), std::string::npos) << "err=" << err;
+}
