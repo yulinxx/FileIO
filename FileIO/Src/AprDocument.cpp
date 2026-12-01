@@ -657,6 +657,78 @@ namespace Fio
         return true;
     }
 
+    void AprDocument::addGroup(uint64_t id, const char* name, uint64_t parentGroupId)
+    {
+        if (!m_data)
+        {
+            m_data = new AprDocumentData();
+        }
+
+        GroupInfo g;
+        g.id = id;
+        g.name = name ? name : "";
+        g.parentGroupId = parentGroupId;
+        m_data->groups.push_back(std::move(g));
+    }
+
+    namespace
+    {
+        Fio::GroupInfo* findGroupInfo(Fio::AprDocumentData* data, uint64_t groupId)
+        {
+            if (!data)
+            {
+                return nullptr;
+            }
+            for (auto& group : data->groups)
+            {
+                if (group.id == groupId)
+                {
+                    return &group;
+                }
+            }
+            return nullptr;
+        }
+    }  // namespace
+
+    bool AprDocument::addGroupMember(uint64_t groupId, uint64_t entityId)
+    {
+        GroupInfo* group = findGroupInfo(m_data, groupId);
+        if (!group)
+        {
+            return false;
+        }
+        group->entityIds.push_back(entityId);
+        return true;
+    }
+
+    bool AprDocument::addGroupSubGroup(uint64_t groupId, uint64_t subGroupId)
+    {
+        GroupInfo* group = findGroupInfo(m_data, groupId);
+        GroupInfo* child = findGroupInfo(m_data, subGroupId);
+        if (!group || !child || groupId == subGroupId)
+        {
+            return false;
+        }
+
+        // 成环检查：从 child 向上走，命中 group 即拒绝（写入端已保证正确，这里兜底）。
+        for (uint64_t cur = child->parentGroupId; cur != 0;)
+        {
+            if (cur == groupId)
+            {
+                return false;
+            }
+            const GroupInfo* parent = findGroupInfo(m_data, cur);
+            if (!parent)
+            {
+                break;
+            }
+            cur = parent->parentGroupId;
+        }
+
+        group->subGroupIds.push_back(subGroupId);
+        return true;
+    }
+
     // ---- 图元-图层/群组映射 ----
 
     uint32_t AprDocument::entityLayerId(uint64_t entityId) const

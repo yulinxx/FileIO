@@ -219,6 +219,14 @@ namespace Fio
         /// 拷贝第 index 个群组到 out；越界返回 false
         bool getGroupAt(size_t index, AprGroupInfo& out) const;
 
+        /// 新增群组（保存路径）。id 由调用方生成，必须在文档内唯一；
+        /// 层级/成员分别用 addGroupSubGroup / addGroupMember 追加。
+        void addGroup(uint64_t id, const char* name, uint64_t parentGroupId);
+        /// 给群组追加直接成员；任一侧不存在时返回 false
+        bool addGroupMember(uint64_t groupId, uint64_t entityId);
+        /// 给群组追加直接子群组；任一侧不存在或成环时返回 false
+        bool addGroupSubGroup(uint64_t groupId, uint64_t subGroupId);
+
         // ---- 图元 ----
 
         size_t entityCount() const;
