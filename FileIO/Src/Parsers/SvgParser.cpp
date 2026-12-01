@@ -866,10 +866,17 @@ namespace Fio
             }
 
             // 内联 <style> 中的 class 样式，使 nanosvg 能识别颜色/描边（否则整图变黑）
+            std::string pendantSvg;  // <text>/<image> 抽取用的原始副本
             {
                 std::string svgStr(svgData.data(), svgData.size());
                 std::string inlined = inlineSvgCss(svgStr);
                 svgData.assign(inlined.begin(), inlined.end());
+                // NanoSVG 的 nsvgParse 会就地修改输入缓冲区（把 XML 分隔符写成 '\0'），
+                // 之后再从同一块内存抽取 <text>/<image> 只能读到第一个标签之前的内容。
+                // 因此必须在调用 nsvgParse 之前留一份干净副本。
+                pendantSvg = svgData.data() != nullptr && !svgData.empty()
+                    ? std::string(svgData.data(), svgData.size())
+                    : std::string();
             }
 
             // 从内存解析 SVG（要求以 '\0' 结尾）
@@ -980,7 +987,7 @@ namespace Fio
                 fillOnlyCount);
 
             // nanosvg 会静默丢弃 <text> 与 <image>，这里从原始（CSS 已内联的）SVG 重新抽取
-            parsePendantElements(svgData.data());
+            parsePendantElements(pendantSvg.c_str());
 
             if (m_imageSkipped > 0)
             {
