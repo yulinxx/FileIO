@@ -107,7 +107,7 @@ namespace Fio
         m_impl->registerFormat(FileFormat::PDF, "PDF Files", kPdfExts, 1);
         m_impl->registerFormat(FileFormat::AI, "AI Files", kAiExts, 1);
         m_impl->registerFormat(FileFormat::Native, "April 2D Files", kNativeExts, 1);
-        m_impl->registerFormat(FileFormat::Native3D, "April 3D Files", kNative3DExts, 2);
+        m_impl->registerFormat(FileFormat::Native3D, "April 3D Files", kNative3DExts, 1);
         m_impl->registerFormat(FileFormat::BMP, "BMP Files", kBmpExts, 1);
         m_impl->registerFormat(FileFormat::PNG, "PNG Files", kPngExts, 1);
         m_impl->registerFormat(FileFormat::OBJ, "OBJ Files", kObjExts, 1);
