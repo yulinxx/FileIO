@@ -163,7 +163,7 @@ namespace Fio
                 0xFFBFA57Du,  // Pen 7 棕
                 0xFF5C7A8Cu,  // Pen 8 灰蓝
             };
-            constexpr size_t kPenPaletteSize = sizeof(penPalette) / sizeof(penPalette[0]);
+            static constexpr size_t kPenPaletteSize = sizeof(penPalette) / sizeof(penPalette[0]);
 
             std::function<uint32_t(int)> layerResolver = [&pub](int pen) {
                 if (pen < 1)
