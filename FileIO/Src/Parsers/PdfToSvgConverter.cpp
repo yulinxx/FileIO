@@ -26,7 +26,7 @@
 
 #if defined(__APPLE__) || defined(__linux__)
     #include "BundleResources.h"
-    #include <QString>
+    #include "Ut/FileUtils.h"
 #endif
 
 namespace Fio
@@ -194,14 +194,10 @@ namespace Fio
 
 #if defined(__APPLE__) || defined(__linux__)
         // 2. App Bundle 内 Resources/bin/ (macOS 打包部署)
-        QString bundled = Ut::BundleResources::findBundledTool(QString::fromStdString(exeName));
-        if (!bundled.isEmpty())
+        const std::filesystem::path bundled = Ut::BundleResources::findBundledTool(exeName);
+        if (!bundled.empty() && std::filesystem::exists(bundled))
         {
-            std::string bundledStd = bundled.toStdString();
-            if (std::filesystem::exists(bundledStd))
-            {
-                return bundledStd;
-            }
+            return Ut::FileUtils::pathToUtf8(bundled);
         }
 #endif
 
@@ -300,14 +296,10 @@ namespace Fio
         // 2. App Bundle 内 Resources/bin/ (macOS 打包部署)
         for (const std::string& exeName : exeNames)
         {
-            QString bundled = Ut::BundleResources::findBundledTool(QString::fromStdString(exeName));
-            if (!bundled.isEmpty())
+            const std::filesystem::path bundled = Ut::BundleResources::findBundledTool(exeName);
+            if (!bundled.empty() && std::filesystem::exists(bundled))
             {
-                std::string bundledStd = bundled.toStdString();
-                if (std::filesystem::exists(bundledStd))
-                {
-                    return bundledStd;
-                }
+                return Ut::FileUtils::pathToUtf8(bundled);
             }
         }
 #endif
