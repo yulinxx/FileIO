@@ -38,6 +38,18 @@ file(GLOB_RECURSE LIB_HEADERS CONFIGURE_DEPENDS
 list(FILTER LIB_SOURCES EXCLUDE REGEX "${APR_SOURCE_EXCLUDE_REGEX}")
 list(FILTER LIB_HEADERS EXCLUDE REGEX "${APR_HEADER_EXCLUDE_REGEX}")
 
+# --- 原生格式（.apr/.apr3d）开关 ---
+# OFF：不编译 native 源码、不链接 Engine/protobuf，供把 FileIO 复制到其它工程复用。
+# 集成 CAD 构建（Main/UI 使用 native）必须保持 ON。
+# 注：Include/FileIO 按目录整体导出，native 公共头在 OFF 时仍留在源码树，只是不编译、不链接。
+option(FILEIO_NATIVE "Build native .apr/.apr3d support (requires Engine + protobuf)" ON)
+if(NOT FILEIO_NATIVE)
+    list(FILTER LIB_SOURCES EXCLUDE REGEX "/Src/(AprDocument|AprDocument3D|AprSerializer|AprEntitySerializer|AprCryptoProvider|ISyCryptoProvider|DocumentRecovery)\\.cpp$")
+    list(FILTER LIB_SOURCES EXCLUDE REGEX "/Src/Internal/DurableIO\\.cpp$")
+    list(FILTER LIB_SOURCES EXCLUDE REGEX "/Src/(Parsers/NativeParser|Writers/NativeWriter)\\.cpp$")
+    message(STATUS "  Native .apr/.apr3d support: DISABLED (FILEIO_NATIVE=OFF)")
+endif()
+
 # --- 第三方依赖 ---
 # 契约头（Engine/FioContract/*.h）是纯 POD、无链接符号：用一个 header-only
 # interface target 提供 include 路径，这样 FILEIO_NATIVE=OFF 时不链接 EngineCommon
@@ -51,7 +63,9 @@ endif()
 # 缺失时预检会汇总报错并给出安装命令，configure 在进入本模块之前就已失败，
 # 因此这里保持原生 find_package 调用，确保模块模式包的结果变量（如
 # WebP_LIBRARIES）留在目录作用域，避免被函数作用域吞掉导致链接缺库。
-find_package(protobuf CONFIG REQUIRED)
+if(FILEIO_NATIVE)
+    find_package(protobuf CONFIG REQUIRED)
+endif()
 find_package(NanoSVG CONFIG REQUIRED)
 find_package(Stb REQUIRED)
 find_package(WebP REQUIRED)
@@ -74,6 +88,27 @@ file(MAKE_DIRECTORY ${PROTO_GEN_DIR})
 
 set(PROTO_FILE "${PROTO_DIR}/AprDocument.proto")
 
+# Engine 相关的 include / 链接只在 native 打开时需要；OFF 时契约头由 FioContract 提供。
+set(FILEIO_ENGINE_PUBLIC_INCLUDE_DIRS "")
+set(FILEIO_ENGINE_PRIVATE_INCLUDE_DIRS "")
+set(FILEIO_ENGINE_PRIVATE_LIBS "")
+set(FILEIO_PROTO_INCLUDE_DIRS "")
+if(FILEIO_NATIVE)
+    list(APPEND FILEIO_ENGINE_PUBLIC_INCLUDE_DIRS
+        "${APR_ENGINE_COMMON_DIR}/Include"
+        "${APR_ENGINE_COMMON_DIR}/Include/Engine")
+    list(APPEND FILEIO_ENGINE_PRIVATE_INCLUDE_DIRS
+        "${APR_ENGINE_2D_DIR}/Include"
+        "${APR_ENGINE_2D_DIR}/Include/Engine2D"
+        "${APR_ENGINE_3D_DIR}/Include")
+    list(APPEND FILEIO_ENGINE_PRIVATE_LIBS
+        EngineCommon
+        Engine2D
+        Engine3D
+        protobuf::libprotobuf-lite)
+    list(APPEND FILEIO_PROTO_INCLUDE_DIRS "${PROTO_GEN_DIR}")
+endif()
+
 # --- 统一入口创建 DLL ---
 # 注意: source_group 已在统一入口内部处理(外部文件自动归入 External 组),
 # libdxfrw 第三方源码将被自动归类,无需在此手动分组。
@@ -89,21 +124,18 @@ apr_add_shared_library(${LIB_NAME}
     PUBLIC_INCLUDE_DIRS
         "${CMAKE_CURRENT_SOURCE_DIR}/Include"
         "${CMAKE_CURRENT_SOURCE_DIR}/Include/FileIO"
-        "${APR_ENGINE_COMMON_DIR}/Include"
-        "${APR_ENGINE_COMMON_DIR}/Include/Engine"
+        ${FILEIO_ENGINE_PUBLIC_INCLUDE_DIRS}
     PRIVATE_INCLUDE_DIRS
         # protobuf/stb/nanosvg 只被 FileIO 实现使用，公开头不包含它们，
         # 不作为导出面传播（MainTests 需要的生成目录走 INTERFACE_APR_PROTO_GEN_DIR 属性）
-        "${PROTO_GEN_DIR}"
+        ${FILEIO_PROTO_INCLUDE_DIRS}
         "${Stb_INCLUDE_DIR}"
         "${NANOSVG_INCLUDE_DIR}"
         # libdxfrw 为 GPL-2.0-or-later，仅限 FileIO 内部使用，
         # 头文件路径不能出现在 PUBLIC_INCLUDE_DIRS 中，避免向下游扩散 GPL 头文件
         "${APR_THIRDPARTY_DIR}/libdxfrw/src"
         "${APR_THIRDPARTY_DIR}/libdxfrw/src/intern"
-        "${APR_ENGINE_2D_DIR}/Include"
-        "${APR_ENGINE_2D_DIR}/Include/Engine2D"
-        "${APR_ENGINE_3D_DIR}/Include"
+        ${FILEIO_ENGINE_PRIVATE_INCLUDE_DIRS}
         "${CMAKE_CURRENT_SOURCE_DIR}/Src/Internal"
         ${WebP_INCLUDE_DIRS}
         ${TIFF_INCLUDE_DIRS}
@@ -111,10 +143,10 @@ apr_add_shared_library(${LIB_NAME}
         Log
         FioContract
     PRIVATE_LINK_LIBRARIES
-        EngineCommon
-        Engine2D
-        Engine3D
-        protobuf::libprotobuf-lite
+        # 核心解析器大量使用 Ut::Vec / Ut::Color：Utility 是 FileIO 的常驻依赖，
+        # 与 Engine 无关（FILEIO_NATIVE=OFF 时仍然需要）。
+        Utility
+        ${FILEIO_ENGINE_PRIVATE_LIBS}
         NanoSVG::nanosvg
         ${WebP_LIBRARIES}
         TIFF::TIFF
@@ -137,17 +169,21 @@ if(APR_WERROR)
     endif()
 endif()
 
-protobuf_generate(
-    TARGET ${LIB_NAME}
-    APPEND_PATH
-    PROTOC_OUT_DIR "${PROTO_GEN_DIR}"
-    PROTOS "${PROTO_FILE}"
-)
+if(FILEIO_NATIVE)
+    protobuf_generate(
+        TARGET ${LIB_NAME}
+        APPEND_PATH
+        PROTOC_OUT_DIR "${PROTO_GEN_DIR}"
+        PROTOS "${PROTO_FILE}"
+    )
 
-# 暴露 protobuf 生成目录给下游目标（如 MainTests 需要直接编译 .pb.cc）
-set_target_properties(${LIB_NAME} PROPERTIES
-    INTERFACE_APR_PROTO_GEN_DIR "${PROTO_GEN_DIR}"
-)
+    # 暴露 protobuf 生成目录给下游目标（如 MainTests 需要直接编译 .pb.cc）
+    set_target_properties(${LIB_NAME} PROPERTIES
+        INTERFACE_APR_PROTO_GEN_DIR "${PROTO_GEN_DIR}"
+    )
+endif()
+
+target_compile_definitions(${LIB_NAME} PRIVATE FILEIO_NATIVE=$<BOOL:${FILEIO_NATIVE}>)
 
 # --- 可选模块条件块 ---
 if(BUILD_GEOMODELCORE)
@@ -180,15 +216,23 @@ message(STATUS "  Platform: ${CMAKE_SYSTEM_NAME}(${CMAKE_SYSTEM_PROCESSOR})")
 message(STATUS "  Build Type: ${CMAKE_BUILD_TYPE}")
 message(STATUS "----------------------------------------")
 
+set(FILEIO_EXPORT_PUBLIC_INCLUDE_DIRS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/Include/FileIO")
+set(FILEIO_EXPORT_INTERFACE_LIBS "")
+if(FILEIO_NATIVE)
+    list(APPEND FILEIO_EXPORT_PUBLIC_INCLUDE_DIRS
+        "${APR_ENGINE_COMMON_DIR}/Include"
+        "${APR_ENGINE_COMMON_DIR}/Include/Engine")
+    set(FILEIO_EXPORT_INTERFACE_LIBS EngineCommon::EngineCommon)
+endif()
+
 apr_export_imported_target(${LIB_NAME}
     LIB_NAME "${LIB_NAME}"
     PUBLIC_INCLUDE_DIRS
-        "${CMAKE_CURRENT_SOURCE_DIR}/Include"
-        "${CMAKE_CURRENT_SOURCE_DIR}/Include/FileIO"
-        "${APR_ENGINE_COMMON_DIR}/Include"
-        "${APR_ENGINE_COMMON_DIR}/Include/Engine"
+        ${FILEIO_EXPORT_PUBLIC_INCLUDE_DIRS}
     INTERFACE_LINK_LIBRARIES
         # 公开头只依赖 EngineCommon（FioTypes.h 转发中立 IR 契约），
         # protobuf/nanosvg 是纯实现依赖，不再通过导出面传播头文件或库
-        EngineCommon::EngineCommon
+        ${FILEIO_EXPORT_INTERFACE_LIBS}
 )

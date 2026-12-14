@@ -16,9 +16,11 @@ namespace Fio
         const char* const kStepExts[] = { "stp", "step" };
         const char* const kPdfExts[] = { "pdf" };
         const char* const kAiExts[] = { "ai" };
+#if FILEIO_NATIVE
         const char* const kNativeExts[] = { "apr" };
         // 3D 原生格式后缀
         const char* const kNative3DExts[] = { "apr3d" };
+#endif
         const char* const kBmpExts[] = { "bmp" };
         const char* const kPngExts[] = { "png" };
         const char* const kObjExts[] = { "obj" };
@@ -106,8 +108,10 @@ namespace Fio
         m_impl->registerFormat(FileFormat::STEP, "STEP Files", kStepExts, 2);
         m_impl->registerFormat(FileFormat::PDF, "PDF Files", kPdfExts, 1);
         m_impl->registerFormat(FileFormat::AI, "AI Files", kAiExts, 1);
+#if FILEIO_NATIVE
         m_impl->registerFormat(FileFormat::Native, "April 2D Files", kNativeExts, 1);
         m_impl->registerFormat(FileFormat::Native3D, "April 3D Files", kNative3DExts, 1);
+#endif
         m_impl->registerFormat(FileFormat::BMP, "BMP Files", kBmpExts, 1);
         m_impl->registerFormat(FileFormat::PNG, "PNG Files", kPngExts, 1);
         m_impl->registerFormat(FileFormat::OBJ, "OBJ Files", kObjExts, 1);

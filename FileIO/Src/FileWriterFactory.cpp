@@ -3,9 +3,10 @@
 #include "FileIO/Writers/DxfFileWriter.h"
 #include "FileIO/Writers/SvgWriter.h"
 #include "FileIO/Writers/PltWriter.h"
-#include "FileIO/Writers/NativeWriter.h"
 #include "FileIO/Writers/UgWriter.h"
-#include "Engine/AprEntity/AprEntity.h"
+#if FILEIO_NATIVE
+#include "FileIO/Writers/NativeWriter.h"
+#endif
 
 #include <map>
 #include <string>
@@ -119,6 +120,7 @@ namespace Fio
             },
             "igs");
 
+#if FILEIO_NATIVE
         // 2D 原生格式 (.apr) —— 统一 NativeWriter，传入 FileFormat::Native
         registerWriter(
             FileFormat::Native,
@@ -134,5 +136,6 @@ namespace Fio
                 return new NativeWriter(FileFormat::Native3D);
             },
             "apr3d");
+#endif
     }
 }  // namespace Fio

@@ -171,7 +171,9 @@ TEST(FormatRegistryTest, AllExtensionsMapToExpectedFormat)
         { "igs", Fio::FileFormat::UG },        { "iges", Fio::FileFormat::UG },
         { "stp", Fio::FileFormat::STEP },      { "step", Fio::FileFormat::STEP },
         { "pdf", Fio::FileFormat::PDF },       { "ai", Fio::FileFormat::AI },
+#if FILEIO_NATIVE
         { "apr", Fio::FileFormat::Native },    { "apr3d", Fio::FileFormat::Native3D },
+#endif
         { "bmp", Fio::FileFormat::BMP },       { "png", Fio::FileFormat::PNG },
         { "obj", Fio::FileFormat::OBJ },       { "stl", Fio::FileFormat::STL },
     };
@@ -212,9 +214,14 @@ TEST(FormatRegistryTest, SupportedImportExtensionsCoverRegistry)
     const size_t needed = mgr.supportedImportExtensions(buf, sizeof(buf));
     EXPECT_GT(needed, 1u);
 
+    std::vector<const char*> exts = { "dxf", "plt", "hpgl", "svg", "svgz", "prt", "igs", "iges", "stp", "step", "pdf",
+        "ai", "bmp", "png", "obj", "stl" };
+#if FILEIO_NATIVE
+    exts.push_back("apr");
+    exts.push_back("apr3d");
+#endif
     const std::string joined(buf);
-    for (const char* ext : { "dxf", "plt", "hpgl", "svg", "svgz", "prt", "igs", "iges", "stp", "step", "pdf",
-             "ai", "apr", "apr3d", "bmp", "png", "obj", "stl" })
+    for (const char* ext : exts)
     {
         EXPECT_NE(joined.find(ext), std::string::npos) << "missing extension: " << ext;
     }
@@ -225,7 +232,11 @@ TEST(FileParserFactoryTest, EveryRegisteredFormatHasParser)
     auto& factory = Fio::FileParserFactory::instance();
     const Fio::FileFormat importable[] = { Fio::FileFormat::DXF, Fio::FileFormat::PLT, Fio::FileFormat::SVG,
         Fio::FileFormat::UG, Fio::FileFormat::STEP, Fio::FileFormat::PDF, Fio::FileFormat::AI,
-        Fio::FileFormat::OBJ, Fio::FileFormat::STL, Fio::FileFormat::Native, Fio::FileFormat::Native3D };
+        Fio::FileFormat::OBJ, Fio::FileFormat::STL,
+#if FILEIO_NATIVE
+        Fio::FileFormat::Native, Fio::FileFormat::Native3D
+#endif
+    };
     for (Fio::FileFormat f : importable)
     {
         EXPECT_TRUE(factory.hasParser(f)) << "format=" << static_cast<int>(f);
@@ -241,7 +252,11 @@ TEST(FileParserFactoryTest, CreateDestroyReportsExpectedFormat)
     auto& factory = Fio::FileParserFactory::instance();
     const Fio::FileFormat importable[] = { Fio::FileFormat::DXF, Fio::FileFormat::PLT, Fio::FileFormat::SVG,
         Fio::FileFormat::UG, Fio::FileFormat::STEP, Fio::FileFormat::PDF, Fio::FileFormat::AI,
-        Fio::FileFormat::OBJ, Fio::FileFormat::STL, Fio::FileFormat::Native, Fio::FileFormat::Native3D };
+        Fio::FileFormat::OBJ, Fio::FileFormat::STL,
+#if FILEIO_NATIVE
+        Fio::FileFormat::Native, Fio::FileFormat::Native3D
+#endif
+    };
 
     for (Fio::FileFormat f : importable)
     {

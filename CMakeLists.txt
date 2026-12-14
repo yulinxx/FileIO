@@ -59,9 +59,17 @@ apr_finalize_tests()
 # 硬依赖，缺了没有降级空间 —— apr_add_sibling 默认 FATAL_ERROR。
 apr_add_sibling(Utility      "${APR_UTILITY_DIR}")
 apr_add_sibling(Log          "${APR_LOG_DIR}")
-apr_add_sibling(EngineCommon "${APR_ENGINE_COMMON_DIR}")
-apr_add_sibling(Engine2D     "${APR_ENGINE_2D_DIR}")
-apr_add_sibling(Engine3D     "${APR_ENGINE_3D_DIR}")
+
+# 原生格式开关（与内层同一个缓存变量）：OFF 时不拉入任何 Engine 模块，
+# 交付一个可复制到其它工程、不链接 Engine 的 FileIO。
+if(NOT DEFINED FILEIO_NATIVE)
+    option(FILEIO_NATIVE "Build native .apr/.apr3d support (requires Engine + protobuf)" ON)
+endif()
+if(FILEIO_NATIVE)
+    apr_add_sibling(EngineCommon "${APR_ENGINE_COMMON_DIR}")
+    apr_add_sibling(Engine2D     "${APR_ENGINE_2D_DIR}")
+    apr_add_sibling(Engine3D     "${APR_ENGINE_3D_DIR}")
+endif()
 
 # 内层：创建 FileIO DLL、挂载测试（BUILD_TESTS 时）、输出状态。
 # 测试子目录只由内层挂载，这里不再重复添加 —— 两处添加同一目录会导致 target 重定义。

@@ -11,6 +11,12 @@ file(GLOB_RECURSE FILEIO_TEST_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/*.c"
 )
 
+# FILEIO_NATIVE=OFF：native（.apr/.apr3d）相关用例连同依赖 Engine2D 的集成用例一起排除。
+if(NOT FILEIO_NATIVE)
+    list(FILTER FILEIO_TEST_SOURCES EXCLUDE REGEX
+        "(AprSerializerTests|DocumentRecoveryTests|DurableSaveTests|ProcessModelSnapshotTests|DxfEngineRoundTripTests|NativeDocumentRegressionTests)\\.cpp$")
+endif()
+
 add_executable(FileIOTests ${FILEIO_TEST_SOURCES}
     # 内部实现文件：IrProjector 是 DLL 内部的 IR 投影层，不带 FILEIO_API 导出宏
     # （给内含 std::vector 的内部类加 dllexport 会把布局纳入 ABI 约束，得不偿失）。
@@ -25,17 +31,21 @@ target_include_directories(FileIOTests PRIVATE
     "${CMAKE_CURRENT_SOURCE_DIR}/../Include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../Include/FileIO"
     "${CMAKE_CURRENT_SOURCE_DIR}/../Src/Internal"
-    # DXF 导出回环测试要构造 Eg::AprPolygon（FileIO 的 legacy writer 直接消费 Engine 图元）
-    "${APR_ENGINE_2D_DIR}/Include"
-    # 网格名称兼容测试需要构造 Eg::AprMeshEntity
-    "${APR_ENGINE_3D_DIR}/Include"
 )
+if(FILEIO_NATIVE)
+    target_include_directories(FileIOTests PRIVATE
+        # 依赖 Engine 的集成用例（DXF 轮廓填充、native 文档）
+        "${APR_ENGINE_2D_DIR}/Include"
+        "${APR_ENGINE_3D_DIR}/Include")
+endif()
 
 # 图元级序列化兼容测试直接构造 EntityData：需要 protobuf 生成目录与内部头文件。
 # 生成的 pb.cc 未从 FileIO DLL 导出符号，这里把同一份生成源编进测试可执行文件，
 # 仅用于构造测试消息，不参与产品运行路径。
-get_target_property(FILEIO_PROTO_GEN_DIR FileIO INTERFACE_APR_PROTO_GEN_DIR)
-if(FILEIO_PROTO_GEN_DIR)
+if(FILEIO_NATIVE)
+    get_target_property(FILEIO_PROTO_GEN_DIR FileIO INTERFACE_APR_PROTO_GEN_DIR)
+endif()
+if(FILEIO_NATIVE AND FILEIO_PROTO_GEN_DIR)
     target_include_directories(FileIOTests PRIVATE
         "${FILEIO_PROTO_GEN_DIR}"
         "${CMAKE_CURRENT_SOURCE_DIR}/../Src"
@@ -47,12 +57,14 @@ endif()
 
 target_link_libraries(FileIOTests PRIVATE
     FileIO
-    Engine2D
-    Engine3D
     Log
     GTest::gtest
     GTest::gtest_main
 )
+if(FILEIO_NATIVE)
+    target_link_libraries(FileIOTests PRIVATE Engine2D Engine3D)
+endif()
+target_compile_definitions(FileIOTests PRIVATE FILEIO_NATIVE=$<BOOL:${FILEIO_NATIVE}>)
 
 # --- 测试运行期的 DLL 依赖 ---
 # FileIO 依赖一批 vcpkg 第三方 DLL（protobuf / tiff / webp / freetype 等），
