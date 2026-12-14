@@ -49,15 +49,9 @@ find_package(Stb REQUIRED)
 find_package(WebP REQUIRED)
 find_package(TIFF REQUIRED)
 
-# macOS/Linux: QtCore for BundleResources (QString)
-# Windows 上 BundleResources / QString 不参与编译（见 PdfToSvgConverter.cpp 的平台条件），
-# 所以链接必须用同一个条件。否则 Windows 上 Qt6::Core 目标不存在，CMake 会把它当成
-# 库名原样传给链接器，报「无法打开文件 Qt6::Core.lib」。
-set(FILEIO_QT_CORE_LIBS "")
-if(APPLE OR UNIX)
-    find_package(Qt6 COMPONENTS Core REQUIRED)
-    set(FILEIO_QT_CORE_LIBS Qt6::Core)
-endif()
+# FileIO 明确不依赖 Qt：解析/写出、位图解码、PDF 外部进程查找全部走标准 C++17
+# 与仓库内的 Ut::BundleResources（header-only，仅 std::filesystem）。
+# 若将来确需 Qt 能力，应优先评估放到 Utility 或宿主层，而不是直接加回本模块。
 
 get_target_property(NANOSVG_INCLUDE_DIR NanoSVG::nanosvg INTERFACE_INCLUDE_DIRECTORIES)
 
@@ -115,7 +109,6 @@ apr_add_shared_library(${LIB_NAME}
         NanoSVG::nanosvg
         ${WebP_LIBRARIES}
         TIFF::TIFF
-        ${FILEIO_QT_CORE_LIBS}
 )
 
 # libdxfrw 第三方源码添加到目标(统一入口将其归入 External 源组)

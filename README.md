@@ -24,8 +24,10 @@ FileIO/
     ├── CMakeLists.txt            # apr_add_shared_library(FileIO)
     ├── Proto/AprDocument.proto # 原生格式（.apr/.apr3d）的 protobuf schema
     ├── Include/FileIO/           # 公开头文件（唯一对外契约）
-    │   ├── FioTypes.h            # ★ 中立 IR：EntityType / IrLayerInfo / IrGroupInfo
-    │   │                         #   / EntityInfo / BinaryBlob / FioParseResult
+    │   ├── FioTypes.h            # 中立 IR 转发头：EntityType / IrLayerInfo /
+    │   │                         #   IrGroupInfo / EntityInfo / BinaryBlob /
+    │   │                         #   FioParseResult（定义在 EngineCommon 的
+    │   │                         #   Engine/FioContract/FioTypes.h）
     │   ├── FileFormat.h          # FileFormat 枚举
     │   ├── FormatRegistry.h      # 扩展名 ↔ 格式 映射（单例，PIMPL）
     │   ├── IFileParser.h         # 解析器接口（parseToIR + setOption + lastError）
@@ -129,7 +131,8 @@ FileIO/
 
 ## 3. 跨 DLL 内存契约（必读）
 
-`FioTypes.h` 里的所有类型都是 POD：无 `std::string` / `std::vector` / 虚函数，
+中立 IR 契约（定义在 `Engine/FioContract/FioTypes.h`，`FileIO/FioTypes.h` 仅做转发）
+里的所有类型都是 POD：无 `std::string` / `std::vector` / 虚函数，
 字符串用固定长度 `char[]`，可变长数据用「偏移 + 长度」指向 `extensionBlob`。
 POD **不加** `FILEIO_API`（避免把成员布局纳入 ABI 约束、避免 GCC/Clang 的
 `attribute ignored` 警告），导出宏只加在类和自由函数上。
@@ -500,7 +503,9 @@ END 至少给出图元数与耗时；提前 return 的分支一律要写明原�
 
 跨平台状态：
 
-- 解析/写出代码本身只用标准 C++17 + 上述跨平台库，没有 Win32 API、没有 Qt。
+- 解析/写出代码本身只用标准 C++17 + 上述跨平台库，没有 Win32 API、没有 Qt；
+  本模块也不链接任何 Qt 目标（早期 macOS/Linux 上的 `Qt6::Core` 条件链接已移除，
+  PDF/AI 的外部进程查找走 header-only 的 `Ut::BundleResources`）。
 - 路径一律按 **UTF-8 `const char*`** 跨边界传递（`ImageUtils` 的注释里明确写了这一点），
   Windows 上由实现内部转宽字符打开文件。
 - `FILEIO_API` 在非 MSVC 下退化为 `__attribute__((visibility("default")))`；
