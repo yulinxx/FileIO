@@ -1,25 +1,18 @@
 ﻿#include "FileIO/Writers/PltWriter.h"
 
-#include "Engine2D/AprEntity/AprLine.h"
-#include "Engine2D/AprEntity/AprArc.h"
-#include "Engine2D/AprEntity/AprCircle.h"
-#include "Engine2D/AprEntity/AprPolygon.h"
-#include "Engine2D/AprEntity/AprBezier.h"
-#include "Engine2D/AprEntity/AprBezier2.h"
-#include "Engine2D/AprEntity/AprNurbs.h"
-#include "Engine2D/AprEntity/AprSmartLine.h"
-#include "Engine2D/AprEntity/AprPath.h"
-#include "Engine2D/Geometry/Geo2DPath.h"
-#include "Engine2D/Geo/GeometryContext.h"
+#include "IrBlobReader.h"
+#include "IrGeometrySampling.h"
+#include "IrNurbsEval.h"
 
-#ifndef _USE_MATH_DEFINES
-    #define _USE_MATH_DEFINES
-#endif
+#include "Log/AprLogger.h"
+
 #include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <string>
+#include <vector>
 
 namespace Fio
 {
@@ -30,6 +23,183 @@ namespace Fio
         int toPlu(double mm)
         {
             return static_cast<int>(std::lround(mm * kPluPerMm));
+        }
+
+        void pltWriteError(char* buffer, size_t size, const std::string& message)
+        {
+            if (buffer == nullptr || size == 0)
+            {
+                return;
+            }
+            std::strncpy(buffer, message.c_str(), size - 1);
+            buffer[size - 1] = '\0';
+        }
+
+        void penUp(std::ostringstream& out, const IrPoint2D& p)
+        {
+            out << "PU" << toPlu(p.x) << ',' << toPlu(p.y) << ";\n";
+        }
+
+        void penDown(std::ostringstream& out, const IrPoint2D& p)
+        {
+            out << "PD" << toPlu(p.x) << ',' << toPlu(p.y) << ";\n";
+        }
+
+        void drawPolyline(std::ostringstream& out, const std::vector<IrPoint2D>& points, bool close)
+        {
+            if (points.size() < 2)
+            {
+                return;
+            }
+            penUp(out, points.front());
+            for (size_t i = 1; i < points.size(); ++i)
+            {
+                penDown(out, points[i]);
+            }
+            if (close)
+            {
+                penDown(out, points.front());
+            }
+        }
+
+        /// 从 blob 读顶点 + bulge，展开成折线。
+        std::vector<IrPoint2D> pltReadContour(const FioExportDocument& document, const EntityInfo& info)
+        {
+            std::vector<IrPoint2D> points;
+            const IrBlobReader vertices(document.extensionBlob, info.extensionDataOffset, info.extensionDataSize);
+            if (!vertices.valid() || info.vertexCount == 0)
+            {
+                return points;
+            }
+
+            std::vector<IrPoint2D> control;
+            control.reserve(info.vertexCount);
+            for (uint32_t i = 0; i < info.vertexCount; ++i)
+            {
+                double x = 0.0;
+                double y = 0.0;
+                if (!vertices.readDouble(static_cast<size_t>(i) * 2, x) ||
+                    !vertices.readDouble(static_cast<size_t>(i) * 2 + 1, y))
+                {
+                    break;
+                }
+                control.push_back(IrPoint2D{ x, y });
+            }
+            if (control.size() < 2)
+            {
+                return control;
+            }
+
+            const IrBlobReader bulges(document.extensionBlob, info.bulgeDataOffset, info.bulgeDataSize);
+            const bool closed = info.type == EntityType::Polygon;
+            points.push_back(control.front());
+            for (size_t i = 0; i + 1 < control.size(); ++i)
+            {
+                double bulge = 0.0;
+                if (bulges.valid())
+                {
+                    bulges.readDouble(i, bulge);
+                }
+                appendBulgePolyline(points, control[i], control[i + 1], bulge);
+            }
+            if (closed)
+            {
+                double bulge = 0.0;
+                if (bulges.valid())
+                {
+                    bulges.readDouble(control.size() - 1, bulge);
+                }
+                appendBulgePolyline(points, control.back(), control.front(), bulge);
+            }
+            return points;
+        }
+
+        void drawBezier(std::ostringstream& out,
+            const IrPoint2D& p0,
+            const IrPoint2D& c0,
+            const IrPoint2D& c1,
+            const IrPoint2D& p1)
+        {
+            drawPolyline(out, sampleCubic(p0, c0, c1, p1, 20), false);
+        }
+
+        void drawBezier2(std::ostringstream& out, const IrPoint2D& p0, const IrPoint2D& c, const IrPoint2D& p1)
+        {
+            drawPolyline(out, sampleQuadratic(p0, c, p1, 20), false);
+        }
+
+        void drawNurbs(std::ostringstream& out, const FioExportDocument& document, const EntityInfo& info)
+        {
+            const IrBlobReader data(document.extensionBlob, info.extensionDataOffset, info.extensionDataSize);
+            constexpr int kSegCount = 40;
+            std::vector<IrPoint2D> points;
+            bool ok = data.valid() && info.nurbsCtrlPtCount >= 2;
+            for (int i = 0; ok && i <= kSegCount; ++i)
+            {
+                double x = 0.0;
+                double y = 0.0;
+                ok = evaluateNurbsCurve(data,
+                    info.nurbsCtrlPtCount,
+                    info.nurbsKnotCount,
+                    info.nurbsDegree,
+                    static_cast<double>(i) / kSegCount,
+                    x,
+                    y);
+                if (ok)
+                {
+                    points.push_back(IrPoint2D{ x, y });
+                }
+            }
+            if (!ok)
+            {
+                APR_WARNF("[PltWriter] NURBS %llu lacks valid control data, skipped",
+                    static_cast<unsigned long long>(info.sourceId));
+                return;
+            }
+            drawPolyline(out, points, false);
+        }
+
+        void drawSmartLine(std::ostringstream& out, const FioExportDocument& document, const EntityInfo& info)
+        {
+            const IrBlobReader data(document.extensionBlob, info.extensionDataOffset, info.extensionDataSize);
+            if (!data.valid())
+            {
+                return;
+            }
+            const size_t segCount = data.doubleCount() / kSmartSegStride;
+            for (size_t s = 0; s < segCount; ++s)
+            {
+                double record[kSmartSegStride] = {};
+                bool ok = true;
+                for (uint32_t k = 0; k < kSmartSegStride; ++k)
+                {
+                    ok = ok && data.readDouble(s * kSmartSegStride + k, record[k]);
+                }
+                if (!ok)
+                {
+                    break;
+                }
+                const auto kind = static_cast<SmartSegKind>(static_cast<int>(record[0]));
+                if (kind == SmartSegKind::Line)
+                {
+                    drawPolyline(out, { IrPoint2D{ record[1], record[2] }, IrPoint2D{ record[3], record[4] } }, false);
+                }
+                else if (kind == SmartSegKind::Bezier2)
+                {
+                    drawBezier2(out,
+                        IrPoint2D{ record[1], record[2] },
+                        IrPoint2D{ record[3], record[4] },
+                        IrPoint2D{ record[5], record[6] });
+                }
+                else if (kind == SmartSegKind::Bezier)
+                {
+                    drawBezier(out,
+                        IrPoint2D{ record[1], record[2] },
+                        IrPoint2D{ record[3], record[4] },
+                        IrPoint2D{ record[5], record[6] },
+                        IrPoint2D{ record[7], record[8] });
+                }
+            }
         }
     }  // namespace
 
@@ -48,252 +218,105 @@ namespace Fio
         return copyToBuffer(buffer, bufferSize, "plt");
     }
 
-    WriteResult PltWriter::write(const char* filePath, const VecAprEntityPtr& entities)
+    bool PltWriter::writeDocument(const char* filePath,
+        const FioExportDocument& document,
+        char* errorBuffer,
+        size_t errorBufferSize)
     {
-        if (entities.empty())
+        if (filePath == nullptr || filePath[0] == '\0')
         {
-            return WriteResult::fail("No entities to export");
+            pltWriteError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
+            return false;
+        }
+        if (document.entityCount == 0 || document.entities == nullptr)
+        {
+            pltWriteError(errorBuffer, errorBufferSize, "No entities to export");
+            return false;
         }
 
         std::ostringstream hpgl;
         hpgl << "IN;SP1;PU0,0;\n";
 
         int exported = 0;
-        for (const auto& entity : entities)
+        for (uint32_t ei = 0; ei < document.entityCount; ++ei)
         {
-            if (!entity)
+            const EntityInfo& info = document.entities[ei];
+            switch (info.type)
             {
-                continue;
-            }
-
-            switch (entity->eType)
+            case EntityType::Line:
             {
-            case Eg::EType::LINE:
-            {
-                const auto* line = static_cast<const Eg::AprLine*>(entity.get());
-                if (line->pointRef().empty())
-                {
-                    break;
-                }
-
-                const auto& first = line->pointRef().front();
-                hpgl << "PU" << toPlu(first.x()) << ',' << toPlu(first.y()) << ";\n";
-
-                for (size_t i = 1; i < line->pointRef().size(); ++i)
-                {
-                    const auto& pt = line->pointRef()[i];
-                    hpgl << "PD" << toPlu(pt.x()) << ',' << toPlu(pt.y()) << ";\n";
-                }
-
-                if (line->bClosed && line->pointRef().size() > 2)
-                {
-                    hpgl << "PD" << toPlu(first.x()) << ',' << toPlu(first.y()) << ";\n";
-                }
+                drawPolyline(hpgl, { IrPoint2D{ info.line.x1, info.line.y1 },
+                                      IrPoint2D{ info.line.x2, info.line.y2 } },
+                    false);
                 ++exported;
                 break;
             }
-            case Eg::EType::CIRCLE:
+            case EntityType::Circle:
             {
-                const auto* circle = static_cast<const Eg::AprCircle*>(entity.get());
-                if (circle->dRadius <= 0)
+                if (info.circle.r <= 0.0)
                 {
                     break;
                 }
-                hpgl << "PU" << toPlu(circle->basePoint.x() + circle->dRadius) << ',' << toPlu(circle->basePoint.y())
-                     << ";\n";
-                hpgl << "CI" << toPlu(circle->dRadius) << ";\n";
+                hpgl << "PU" << toPlu(info.circle.cx + info.circle.r) << ',' << toPlu(info.circle.cy) << ";\n";
+                hpgl << "CI" << toPlu(info.circle.r) << ";\n";
                 ++exported;
                 break;
             }
-            case Eg::EType::ARC:
+            case EntityType::Arc:
             {
-                const auto* arc = static_cast<const Eg::AprArc*>(entity.get());
-                if (arc->dRadius <= 0)
+                if (info.arc.r <= 0.0)
                 {
                     break;
                 }
-                const double sx = arc->basePoint.x() + arc->dRadius * std::cos(arc->dStartAngle);
-                const double sy = arc->basePoint.y() + arc->dRadius * std::sin(arc->dStartAngle);
-
+                const double sx = info.arc.cx + info.arc.r * std::cos(info.arc.sa);
+                const double sy = info.arc.cy + info.arc.r * std::sin(info.arc.sa);
                 hpgl << "PU" << toPlu(sx) << ',' << toPlu(sy) << ";\n";
-                hpgl << "AA" << toPlu(arc->basePoint.x()) << ',' << toPlu(arc->basePoint.y()) << ','
-                     << static_cast<int>(std::lround((arc->dEndAngle - arc->dStartAngle) * 180.0 / M_PI)) << ";\n";
+                hpgl << "AA" << toPlu(info.arc.cx) << ',' << toPlu(info.arc.cy) << ','
+                     << static_cast<int>(std::lround((info.arc.ea - info.arc.sa) * 180.0 / kIrPi)) << ";\n";
                 ++exported;
                 break;
             }
-            case Eg::EType::POLYGON:
+            case EntityType::Polygon:
+            case EntityType::Polyline:
             {
-                const auto* polygon = static_cast<const Eg::AprPolygon*>(entity.get());
-                // 带 bulge 的折线先按 0.01 世界单位弦高展开，避免绘图仪输出直线弦。
-                const std::vector<Ut::Vec2d> verts =
-                    polygon->hasBulges() ? polygon->outline(0.01) : polygon->vertices();
-                if (verts.size() < 2)
+                const std::vector<IrPoint2D> points = pltReadContour(document, info);
+                if (points.size() < 2)
                 {
                     break;
                 }
-                const auto& first = verts.front();
-                hpgl << "PU" << toPlu(first.x()) << ',' << toPlu(first.y()) << ";\n";
-                for (size_t i = 1; i < verts.size(); ++i)
-                {
-                    hpgl << "PD" << toPlu(verts[i].x()) << ',' << toPlu(verts[i].y()) << ";\n";
-                }
-                if (polygon->bClosed)
-                {
-                    hpgl << "PD" << toPlu(first.x()) << ',' << toPlu(first.y()) << ";\n";
-                }
+                drawPolyline(hpgl, points, false);
                 ++exported;
                 break;
             }
-            case Eg::EType::BEZIER:
+            case EntityType::Bezier:
             {
-                const auto* bezier = static_cast<const Eg::AprBezier*>(entity.get());
-                constexpr int kSegCount = 20;
-                hpgl << "PU";
-                {
-                    const double x = bezier->basePoint.x();
-                    const double y = bezier->basePoint.y();
-                    hpgl << toPlu(x) << ',' << toPlu(y) << ";\n";
-                }
-                for (int i = 1; i <= kSegCount; ++i)
-                {
-                    const double t = static_cast<double>(i) / kSegCount;
-                    const double u = 1.0 - t;
-                    const double x = u * u * u * bezier->basePoint.x() + 3.0 * u * u * t * bezier->ptCtrl0.x() +
-                        3.0 * u * t * t * bezier->ptCtrl1.x() + t * t * t * bezier->ptEnd.x();
-                    const double y = u * u * u * bezier->basePoint.y() + 3.0 * u * u * t * bezier->ptCtrl0.y() +
-                        3.0 * u * t * t * bezier->ptCtrl1.y() + t * t * t * bezier->ptEnd.y();
-                    hpgl << "PD" << toPlu(x) << ',' << toPlu(y) << ";\n";
-                }
+                drawBezier(hpgl,
+                    IrPoint2D{ info.line.x1, info.line.y1 },
+                    IrPoint2D{ info.bezier.c0x, info.bezier.c0y },
+                    IrPoint2D{ info.bezier.c1x, info.bezier.c1y },
+                    IrPoint2D{ info.bezier.ex, info.bezier.ey });
                 ++exported;
                 break;
             }
-            case Eg::EType::BEZIER2:
+            case EntityType::Bezier2:
             {
-                const auto* bezier2 = static_cast<const Eg::AprBezier2*>(entity.get());
-                constexpr int kSegCount = 20;
-                hpgl << "PU";
-                {
-                    const double x = bezier2->basePoint.x();
-                    const double y = bezier2->basePoint.y();
-                    hpgl << toPlu(x) << ',' << toPlu(y) << ";\n";
-                }
-                for (int i = 1; i <= kSegCount; ++i)
-                {
-                    const double t = static_cast<double>(i) / kSegCount;
-                    const double u = 1.0 - t;
-                    const double x =
-                        u * u * bezier2->basePoint.x() + 2.0 * u * t * bezier2->ptCtrl.x() + t * t * bezier2->ptEnd.x();
-                    const double y =
-                        u * u * bezier2->basePoint.y() + 2.0 * u * t * bezier2->ptCtrl.y() + t * t * bezier2->ptEnd.y();
-                    hpgl << "PD" << toPlu(x) << ',' << toPlu(y) << ";\n";
-                }
+                drawBezier2(hpgl,
+                    IrPoint2D{ info.line.x1, info.line.y1 },
+                    IrPoint2D{ info.bezier2.cx, info.bezier2.cy },
+                    IrPoint2D{ info.bezier2.ex, info.bezier2.ey });
                 ++exported;
                 break;
             }
-            case Eg::EType::SPLINE:
+            case EntityType::Nurbs:
+            case EntityType::Spline:
             {
-                const auto* spline = static_cast<const Eg::AprNurbs*>(entity.get());
-                if (spline->controlPointCount() < 2)
-                {
-                    break;
-                }
-                constexpr int kSegCount = 40;
-                {
-                    const auto pt0 = spline->value(0.0);
-                    hpgl << "PU" << toPlu(pt0.x()) << ',' << toPlu(pt0.y()) << ";\n";
-                }
-                for (int i = 1; i <= kSegCount; ++i)
-                {
-                    const double t = static_cast<double>(i) / kSegCount;
-                    const auto pt = spline->value(t);
-                    hpgl << "PD" << toPlu(pt.x()) << ',' << toPlu(pt.y()) << ";\n";
-                }
+                drawNurbs(hpgl, document, info);
                 ++exported;
                 break;
             }
-            case Eg::EType::SMARTLINE:
+            case EntityType::SmartLine:
             {
-                const auto* smartLine = static_cast<const Eg::AprSmartLine*>(entity.get());
-                for (size_t si = 0; si < smartLine->segmentCount(); ++si)
-                {
-                    const auto* seg = smartLine->segment(si);
-                    if (!seg)
-                    {
-                        continue;
-                    }
-                    switch (seg->eType)
-                    {
-                    case Eg::EType::LINE:
-                    {
-                        const auto* ln = static_cast<const Eg::AprLine*>(seg);
-                        if (ln->pointRef().empty())
-                        {
-                            break;
-                        }
-                        hpgl << "PU" << toPlu(ln->pointRef().front().x()) << ',' << toPlu(ln->pointRef().front().y())
-                             << ";\n";
-                        for (size_t pi = 1; pi < ln->pointRef().size(); ++pi)
-                        {
-                            hpgl << "PD" << toPlu(ln->pointRef()[pi].x()) << ',' << toPlu(ln->pointRef()[pi].y())
-                                 << ";\n";
-                        }
-                        break;
-                    }
-                    case Eg::EType::ARC:
-                    {
-                        const auto* arc = static_cast<const Eg::AprArc*>(seg);
-                        if (arc->dRadius <= 0)
-                        {
-                            break;
-                        }
-                        const double sx = arc->basePoint.x() + arc->dRadius * std::cos(arc->dStartAngle);
-                        const double sy = arc->basePoint.y() + arc->dRadius * std::sin(arc->dStartAngle);
-                        hpgl << "PU" << toPlu(sx) << ',' << toPlu(sy) << ";\n";
-                        hpgl << "AA" << toPlu(arc->basePoint.x()) << ',' << toPlu(arc->basePoint.y()) << ','
-                             << static_cast<int>(std::lround((arc->dEndAngle - arc->dStartAngle) * 180.0 / M_PI))
-                             << ";\n";
-                        break;
-                    }
-                    case Eg::EType::CIRCLE:
-                    {
-                        const auto* circle = static_cast<const Eg::AprCircle*>(seg);
-                        if (circle->dRadius <= 0)
-                        {
-                            break;
-                        }
-                        hpgl << "PU" << toPlu(circle->basePoint.x() + circle->dRadius) << ','
-                             << toPlu(circle->basePoint.y()) << ";\n";
-                        hpgl << "CI" << toPlu(circle->dRadius) << ";\n";
-                        break;
-                    }
-                    default:
-                        break;
-                    }
-                }
-                ++exported;
-                break;
-            }
-            case Eg::EType::PATH:
-            {
-                const auto* path = static_cast<const Eg::AprPath*>(entity.get());
-                Ut::Vec2dVector pts = Eg::Geo2DPath::toPolyline(entity.get(), Eg::GeometryContext{});
-                if (pts.size() < 2)
-                {
-                    break;
-                }
-                if (path && path->bClosed && pts.size() > 2 && (pts.front() - pts.back()).length() < 1e-6)
-                {
-                    pts.pop_back();
-                }
-                hpgl << "PU" << toPlu(pts.front().x()) << ',' << toPlu(pts.front().y()) << ";\n";
-                for (size_t pi = 1; pi < pts.size(); ++pi)
-                {
-                    hpgl << "PD" << toPlu(pts[pi].x()) << ',' << toPlu(pts[pi].y()) << ";\n";
-                }
-                if (path && path->bClosed)
-                {
-                    hpgl << "PD" << toPlu(pts.front().x()) << ',' << toPlu(pts.front().y()) << ";\n";
-                }
+                drawSmartLine(hpgl, document, info);
                 ++exported;
                 break;
             }
@@ -304,7 +327,8 @@ namespace Fio
 
         if (exported == 0)
         {
-            return WriteResult::fail("No supported entities to export as PLT");
+            pltWriteError(errorBuffer, errorBufferSize, "No supported entities to export as PLT");
+            return false;
         }
 
         hpgl << "PU0,0;SP0;\n";
@@ -313,10 +337,11 @@ namespace Fio
         std::ofstream out(fsPath, std::ios::binary | std::ios::trunc);
         if (!out)
         {
-            return WriteResult::fail(std::string("Cannot open file for writing: ") + filePath);
+            pltWriteError(errorBuffer, errorBufferSize, std::string("Cannot open file for writing: ") + filePath);
+            return false;
         }
 
         out << hpgl.str();
-        return WriteResult::ok();
+        return true;
     }
 }  // namespace Fio
