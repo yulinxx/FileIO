@@ -111,6 +111,26 @@ TEST(FileIORegressionTest, ImportToIR_MissingDxfReportsParserReason)
     EXPECT_EQ(ir.entityCount, 0u);
 }
 
+// ---- exportDocument 失败路径（legacy 图元导出 API 已删除）----
+
+TEST(FileIORegressionTest, ExportDocument_UnsupportedFormatFails)
+{
+    Fio::FileIOManager mgr;
+    Fio::FioExportDocument doc{};
+    char err[256] = {};
+    EXPECT_FALSE(mgr.exportDocument("x.dxf", Fio::FileFormat::PDF, doc, err, sizeof(err)));
+    EXPECT_NE(std::string(err).find("No writer"), std::string::npos) << err;
+}
+
+TEST(FileIORegressionTest, ExportDocument_EmptyDocumentFails)
+{
+    Fio::FileIOManager mgr;
+    Fio::FioExportDocument doc{};
+    char err[256] = {};
+    EXPECT_FALSE(mgr.exportDocument("x.dxf", Fio::FileFormat::DXF, doc, err, sizeof(err)));
+    EXPECT_NE(std::string(err).find("No entities"), std::string::npos) << err;
+}
+
 // ---- 序列化错误处理 ----
 
 TEST(FileIORegressionTest, Serialization_DeserializeEmptyData)

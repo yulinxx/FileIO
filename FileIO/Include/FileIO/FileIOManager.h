@@ -3,13 +3,9 @@
 #include "FileIO/FileIOAPI.h"
 #include "FileIO/FileFormat.h"
 #include "FileIO/FioTypes.h"
+#include "Engine/FioContract/FioExportTypes.h"
 
 #include <cstddef>
-
-namespace Eg
-{
-    struct AprEntity;
-}
 
 namespace Fio
 {
@@ -67,18 +63,12 @@ namespace Fio
             ParseProgressCallback onProgress = nullptr,
             void* progressCtx = nullptr);
 
-        // ---- 导出 ----
-        // 图元以裸指针数组传入（借用，不转移所有权）。
-        bool exportFile(const char* filePath,
+        // ---- 导出（中立 IR） ----
+        // document 是借用视图：调用期间实体/图层/扩展数据块必须有效。
+        // 不支持 IR 写出的格式（目前只有原生格式走 Main 的 NativeExportWriter）返回 false。
+        bool exportDocument(const char* filePath,
             FileFormat format,
-            const Eg::AprEntity* const* entities,
-            size_t entityCount,
-            char* errorBuffer,
-            size_t errorBufferSize);
-
-        bool exportFile(const char* filePath,
-            const Eg::AprEntity* const* entities,
-            size_t entityCount,
+            const FioExportDocument& document,
             char* errorBuffer,
             size_t errorBufferSize);
 

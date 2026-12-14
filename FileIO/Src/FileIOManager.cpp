@@ -4,9 +4,8 @@
 #include "FileIO/FormatRegistry.h"
 #include "FileIO/IFileParser.h"
 #include "FileIO/IFileWriter.h"
-#include "FileIOInternal.h"
+#include "FileIO/IFileExportWriter.h"
 #include "Log/AprLogger.h"
-#include "Engine/AprEntity/AprEntity.h"
 
 #include <cstring>
 #include <exception>
@@ -201,17 +200,15 @@ namespace Fio
         return true;
     }
 
-    bool FileIOManager::exportFile(const char* filePath,
+    bool FileIOManager::exportDocument(const char* filePath,
         FileFormat format,
-        const Eg::AprEntity* const* entities,
-        size_t entityCount,
+        const FioExportDocument& document,
         char* errorBuffer,
         size_t errorBufferSize)
     {
-        // 文件路径空指针检查
         if (!filePath || filePath[0] == '\0')
         {
-            APR_ERROR("[FileIO] exportFile: invalid file path (null or empty)");
+            APR_ERROR("[FileIO] exportDocument: invalid file path (null or empty)");
             writeError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
             if (m_exportCallback)
             {
@@ -219,8 +216,6 @@ namespace Fio
             }
             return false;
         }
-
-        // 回调仅在操作完成后触发，成功/失败由第二个 bool 参数区分。
 
         auto& factory = FileWriterFactory::instance();
         if (!factory.hasWriter(format))
@@ -244,85 +239,26 @@ namespace Fio
             return false;
         }
 
-        // Writer 须实现 ILegacyWriter 接口以支持当前导出流程。
-        ILegacyWriter* legacyWriter = dynamic_cast<ILegacyWriter*>(writer);
-        if (!legacyWriter)
+        auto* irWriter = dynamic_cast<IFileExportWriter*>(writer);
+        if (!irWriter)
         {
+            factory.destroyWriter(writer);
             if (m_exportCallback)
             {
                 m_exportCallback(filePath, false, m_exportCtx);
             }
-            factory.destroyWriter(writer);
-            writeError(errorBuffer, errorBufferSize, "Writer does not support legacy write interface");
+            writeError(errorBuffer, errorBufferSize, "Writer does not support IR export interface");
             return false;
         }
 
-        // 借用裸指针包装为内部 VecAprEntityPtr（不转移所有权，写完归还）
-        VecAprEntityPtr borrowed;
-        borrowed.reserve(entityCount);
-        for (size_t i = 0; i < entityCount; ++i)
-        {
-            borrowed.emplace_back(const_cast<Eg::AprEntity*>(entities[i]));
-        }
-
-        WriteResult result;
-        try
-        {
-            result = legacyWriter->write(filePath, borrowed);
-        }
-        catch (...)
-        {
-            // 防止异常展开时误删调用方仍持有的图元
-            for (auto& p : borrowed)
-            {
-                p.release();
-            }
-            factory.destroyWriter(writer);
-            throw;
-        }
+        const bool ok = irWriter->writeDocument(filePath, document, errorBuffer, errorBufferSize);
         factory.destroyWriter(writer);
-
-        // 归还所有权（writer 只读，不持有）
-        for (auto& p : borrowed)
-        {
-            p.release();
-        }
 
         if (m_exportCallback)
         {
-            m_exportCallback(filePath, result.success, m_exportCtx);
+            m_exportCallback(filePath, ok, m_exportCtx);
         }
-
-        if (!result.success)
-        {
-            writeError(errorBuffer, errorBufferSize, result.errorMessage);
-            return false;
-        }
-        return true;
-    }
-
-    bool FileIOManager::exportFile(const char* filePath,
-        const Eg::AprEntity* const* entities,
-        size_t entityCount,
-        char* errorBuffer,
-        size_t errorBufferSize)
-    {
-        // 文件路径空指针检查
-        if (!filePath || filePath[0] == '\0')
-        {
-            writeError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
-            return false;
-        }
-
-        FileFormat fmt = detectFormat(filePath);
-        if (fmt == FileFormat::Unknown)
-        {
-            writeError(errorBuffer,
-                errorBufferSize,
-                "Cannot determine format from file extension: " + std::string(filePath ? filePath : ""));
-            return false;
-        }
-        return exportFile(filePath, fmt, entities, entityCount, errorBuffer, errorBufferSize);
+        return ok;
     }
 
     FileFormat FileIOManager::detectFormat(const char* filePath) const

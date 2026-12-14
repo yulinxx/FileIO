@@ -48,10 +48,11 @@ int main()
         std::printf("import failed: %s\n", error);
     }
 
-    // ---- 4. 导出（空图元集合） ----
+    // ---- 4. 导出（IR 输入） ----
+    // 这里演示空文档：writer 会明确返回失败（"No entities to export"），而不是静默写空文件。
     char exportError[512] = {};
-    if (manager.exportFile("AprFileIOExample_out.dxf", Fio::FileFormat::DXF,
-            nullptr, 0, exportError, sizeof(exportError)))
+    if (manager.exportDocument("AprFileIOExample_out.dxf", Fio::FileFormat::DXF,
+            Fio::FioExportDocument{}, exportError, sizeof(exportError)))
         std::printf("export ok -> AprFileIOExample_out.dxf\n");
     else
         std::printf("export failed: %s\n", exportError);
