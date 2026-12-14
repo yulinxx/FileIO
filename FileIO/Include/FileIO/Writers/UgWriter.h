@@ -1,7 +1,7 @@
 #pragma once
 
 #include "FileIO/IFileWriter.h"
-#include "FileIO/ILegacyTypes.h"
+#include "FileIO/IFileExportWriter.h"
 
 namespace Fio
 {
@@ -9,30 +9,24 @@ namespace Fio
      * @brief UG/NX 文件写入器
      *
      * 输出 IGES 5.3 格式，Siemens NX / Unigraphics 可直接导入。
-     * 支持的图元类型：
-     *   - LINE (116)  → AprLine
-     *   - CIRCLE (102/100) → AprCircle
-     *   - ARC (102/100) → AprArc
-     *   - ELLIPSE (102/104) → AprEllipse
-     *   - POLYGON → 离散为 LWPOLYLINE (106)
-     *   - BEZIER/BEZIER2/SPLINE → 离散为 SPLINE (126)
-     *   - SMARTLINE → 递归导出子段
+     * 输入是中立 IR（FioExportDocument），支持的图元类型：
+     *   - Line → 116
+     *   - Circle / Arc → 102
+     *   - Ellipse → 104
+     *   - Polygon / Polyline → 106（带 bulge 时先展开为折线）
+     *   - Bezier / Bezier2 / Nurbs / Spline → 126（离散为样条）
+     *   - SmartLine → 逐段递归
      */
-    class FILEIO_API UgWriter : public IFileWriter, public ILegacyWriter
+    class FILEIO_API UgWriter : public IFileWriter, public IFileExportWriter
     {
     public:
         FileFormat format() const override;
         size_t formatName(char* buffer, size_t bufferSize) const override;
         size_t defaultExtension(char* buffer, size_t bufferSize) const override;
-        WriteResult write(const char* filePath, const VecAprEntityPtr& entities) override;
 
-    private:
-        struct IgesEntity
-        {
-            int sequenceNumber = 0;
-            int entityType = 0;
-            std::string parameterData;
-            int directoryPointer = 0;
-        };
+        bool writeDocument(const char* filePath,
+            const FioExportDocument& document,
+            char* errorBuffer,
+            size_t errorBufferSize) override;
     };
 }  // namespace Fio
