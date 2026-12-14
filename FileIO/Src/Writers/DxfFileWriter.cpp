@@ -1,6 +1,7 @@
 #include "FileIO/Writers/DxfFileWriter.h"
 
 #include "IrBlobReader.h"
+#include "IrNurbsEval.h"
 
 #include "Log/AprLogger.h"
 
@@ -27,7 +28,7 @@ namespace Fio
     {
         constexpr size_t kMaxLayerNameBytes = 255;
 
-        void writeError(char* buffer, size_t size, const std::string& message)
+        void dxfWriteError(char* buffer, size_t size, const std::string& message)
         {
             if (buffer == nullptr || size == 0)
             {
@@ -347,137 +348,6 @@ namespace Fio
             }
         }
 
-        int findKnotSpan(int degree, int ctrlCount, const std::vector<double>& knots, double t)
-        {
-            const int n = ctrlCount - 1;
-            if (t >= knots[static_cast<size_t>(n) + 1])
-            {
-                return n;
-            }
-            if (t <= knots[static_cast<size_t>(degree)])
-            {
-                return degree;
-            }
-            int low = degree;
-            int high = n + 1;
-            int mid = (low + high) / 2;
-            while (t < knots[static_cast<size_t>(mid)] || t >= knots[static_cast<size_t>(mid) + 1])
-            {
-                if (t < knots[static_cast<size_t>(mid)])
-                {
-                    high = mid;
-                }
-                else
-                {
-                    low = mid;
-                }
-                mid = (low + high) / 2;
-            }
-            return mid;
-        }
-
-        void basisFunctions(int span, double t, int degree, const std::vector<double>& knots, std::vector<double>& out)
-        {
-            out.assign(static_cast<size_t>(degree) + 1, 0.0);
-            std::vector<double> left(static_cast<size_t>(degree) + 1, 0.0);
-            std::vector<double> right(static_cast<size_t>(degree) + 1, 0.0);
-            out[0] = 1.0;
-            for (int j = 1; j <= degree; ++j)
-            {
-                left[static_cast<size_t>(j)] = t - knots[static_cast<size_t>(span) + 1 - static_cast<size_t>(j)];
-                right[static_cast<size_t>(j)] = knots[static_cast<size_t>(span) + static_cast<size_t>(j)] - t;
-                double saved = 0.0;
-                for (int r = 0; r < j; ++r)
-                {
-                    const double denom = right[static_cast<size_t>(r) + 1] + left[static_cast<size_t>(j - r)];
-                    const double temp = (denom != 0.0) ? out[static_cast<size_t>(r)] / denom : 0.0;
-                    out[static_cast<size_t>(r)] = saved + right[static_cast<size_t>(r) + 1] * temp;
-                    saved = left[static_cast<size_t>(j - r)] * temp;
-                }
-                out[static_cast<size_t>(j)] = saved;
-            }
-        }
-
-        /// 用 IR 的 [控制点][节点][权重] 布局求 NURBS 上一点（de Boor 基函数求和）。
-        /// 节点或控制点不足时返回 false，调用方退化为控制多边形。
-        bool evaluateNurbs(const IrBlobReader& data,
-            uint32_t ctrlCount,
-            uint32_t knotCount,
-            int degree,
-            double t,
-            double& outX,
-            double& outY)
-        {
-            if (ctrlCount < 2 || degree < 1 || knotCount < ctrlCount + static_cast<uint32_t>(degree) + 1)
-            {
-                return false;
-            }
-
-            std::vector<double> ctrl(static_cast<size_t>(ctrlCount) * 2, 0.0);
-            for (size_t i = 0; i < ctrl.size(); ++i)
-            {
-                if (!data.readDouble(i, ctrl[i]))
-                {
-                    return false;
-                }
-            }
-
-            std::vector<double> knots(knotCount, 0.0);
-            for (size_t i = 0; i < knots.size(); ++i)
-            {
-                if (!data.readDouble(ctrl.size() + i, knots[i]))
-                {
-                    return false;
-                }
-            }
-
-            std::vector<double> weights(ctrlCount, 1.0);
-            for (size_t i = 0; i < weights.size(); ++i)
-            {
-                double w = 1.0;
-                if (!data.readDouble(ctrl.size() + knots.size() + i, w))
-                {
-                    break;
-                }
-                weights[i] = (w > 0.0) ? w : 1.0;
-            }
-
-            const int n = static_cast<int>(ctrlCount) - 1;
-            const double tMin = knots[static_cast<size_t>(degree)];
-            const double tMax = knots[static_cast<size_t>(n) + 1];
-            if (!(tMax > tMin))
-            {
-                return false;
-            }
-            const double u = tMin + std::clamp(t, 0.0, 1.0) * (tMax - tMin - 1e-12);
-            const int span = findKnotSpan(degree, static_cast<int>(ctrlCount), knots, u);
-
-            std::vector<double> basis;
-            basisFunctions(span, u, degree, knots, basis);
-
-            double sumWeight = 0.0;
-            double sumX = 0.0;
-            double sumY = 0.0;
-            for (int j = 0; j <= degree; ++j)
-            {
-                const int index = span - degree + j;
-                if (index < 0 || index > n)
-                {
-                    continue;
-                }
-                const double w = weights[static_cast<size_t>(index)] * basis[static_cast<size_t>(j)];
-                sumWeight += w;
-                sumX += w * ctrl[static_cast<size_t>(index) * 2];
-                sumY += w * ctrl[static_cast<size_t>(index) * 2 + 1];
-            }
-            if (sumWeight == 0.0)
-            {
-                return false;
-            }
-            outX = sumX / sumWeight;
-            outY = sumY / sumWeight;
-            return true;
-        }
     }  // namespace
 
     FileFormat DxfFileWriter::format() const
@@ -502,12 +372,12 @@ namespace Fio
     {
         if (filePath == nullptr || filePath[0] == '\0')
         {
-            writeError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
+            dxfWriteError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
             return false;
         }
         if (document.entityCount == 0 || document.entities == nullptr)
         {
-            writeError(errorBuffer, errorBufferSize, "No entities to export");
+            dxfWriteError(errorBuffer, errorBufferSize, "No entities to export");
             return false;
         }
 
@@ -526,7 +396,7 @@ namespace Fio
             {
                 std::ostringstream oss;
                 oss << "Entity " << (i + 1) << " references missing layer id " << sourceId;
-                writeError(errorBuffer, errorBufferSize, oss.str());
+                dxfWriteError(errorBuffer, errorBufferSize, oss.str());
                 return false;
             }
         }
@@ -536,7 +406,7 @@ namespace Fio
         std::string layerNameError;
         if (!validateLayerNames(layers, layerNameError))
         {
-            writeError(errorBuffer, errorBufferSize, layerNameError);
+            dxfWriteError(errorBuffer, errorBufferSize, layerNameError);
             return false;
         }
         // 校验过程会设置编码器的 sawNonAscii，重新 reset 保证后续写出状态干净
@@ -547,7 +417,7 @@ namespace Fio
         std::ofstream out(fsPath, std::ios::binary | std::ios::trunc);
         if (!out)
         {
-            writeError(errorBuffer, errorBufferSize, std::string("Cannot open file for writing: ") + filePath);
+            dxfWriteError(errorBuffer, errorBufferSize, std::string("Cannot open file for writing: ") + filePath);
             return false;
         }
 
@@ -717,7 +587,7 @@ namespace Fio
                 bool ok = data.valid() && info.nurbsCtrlPtCount >= 2;
                 for (int i = 0; ok && i <= kSegCount; ++i)
                 {
-                    ok = evaluateNurbs(data,
+                    ok = evaluateNurbsCurve(data,
                         info.nurbsCtrlPtCount,
                         info.nurbsKnotCount,
                         info.nurbsDegree,
@@ -848,7 +718,7 @@ namespace Fio
 
         if (exported == 0)
         {
-            writeError(errorBuffer, errorBufferSize, "No supported entities to export as DXF");
+            dxfWriteError(errorBuffer, errorBufferSize, "No supported entities to export as DXF");
             return false;
         }
 
