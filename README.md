@@ -31,7 +31,8 @@ FileIO/
     │   ├── FileFormat.h          # FileFormat 枚举
     │   ├── FormatRegistry.h      # 扩展名 ↔ 格式 映射（单例，PIMPL）
     │   ├── IFileParser.h         # 解析器接口（parseToIR + setOption + lastError）
-    │   ├── IFileWriter.h         # 写出器接口
+    │   ├── IFileWriter.h         # 写出器接口（格式元信息）
+    │   ├── IFileExportWriter.h   # 外部格式写出接口（吃 FioExportDocument 中立 IR）
     │   ├── ILegacyTypes.h        # ParseResult（仅 parseDocument）+ WriteResult/ILegacyWriter（导出）
     │   ├── FileParserFactory.h   # 格式 → 解析器 工厂（自注册）
     │   ├── FileWriterFactory.h   # 格式 → 写出器 工厂
@@ -45,6 +46,9 @@ FileIO/
     │   ├── Internal/             # 内部实现，不对外导出
     │   │   ├── IrProjector.h/.cpp   # ★ IrPublisher（缓冲区所有者）+ IrProjector（投影）
     │   │   ├── IrTransform.h/.cpp   # ★ IrXform 2D 仿射变换 + transformEntity
+    │   │   ├── IrBlobReader.h       # 扩展块范围校验 + memcpy 读取（不假设对齐）
+    │   │   ├── IrGeometrySampling.h # 贝塞尔 / bulge 采样（writer 共用）
+    │   │   ├── IrNurbsEval.h        # IR NURBS 求值（writer 共用）
     │   │   ├── ParsedGeometry.h     # 解析期中间结构 ParseData / ParsedEntity / ParsedGroup
     │   │   ├── FileIOInternal.h     # 向后兼容 wrapper → ILegacyTypes.h
     │   │   ├── FileIOUtils.h        # TempFileCopy / generateHash（内部工具）
@@ -205,6 +209,11 @@ Mesh3D / 折线顶点四条分支都经过它。
 
 DXF（手写文本，不经 libdxfrw）、SVG、PLT、IGES(`.igs`)、`.apr`、`.apr3d`。
 圆/圆弧/椭圆在写出时按固定段数离散（一般 20 段，椭圆 40 段）。
+
+外部格式（DXF/SVG/PLT/IGES）走 `FioExportDocument` 中立 IR：Engine 侧
+`FioExportConverter` 把 `AprEntity` 转成 POD（图层表、包围盒、blob 一并算好），
+FileIO 的 writer 只读 IR，不再 include Engine2D/Engine3D。`.apr`/`.apr3d` 仍走
+`NativeWriter` + `AprDocument`，由 `FILEIO_NATIVE` 开关裁剪。
 
 ---
 
@@ -498,6 +507,7 @@ END 至少给出图元数与耗时；提前 return 的分支一律要写明原�
 | libtiff | vcpkg `find_package(TIFF REQUIRED)` | tiff 解码 | 无法构建 |
 | zlib | `find_package(ZLIB QUIET)` → `FILEIO_HAS_ZLIB` | `.svgz` | 仅 `.svgz` 不可用 |
 | GeoModelCore | 仓内可选模块 → `FILEIO_HAS_GEOMODELCORE` | STEP 导入（底层 OCC） | STEP 导入返回失败 |
+| Engine / protobuf | `FILEIO_NATIVE=ON`（默认） | `.apr`/`.apr3d` 与 native 文档模型 | 只能导入/导出外部格式；`libFileIO` 不链接任何 Engine 模块 |
 | pdftocairo (Poppler) | **外部可执行文件** | PDF / PDF 基 AI | 该格式导入失败并提示 |
 | Ghostscript | **外部可执行文件** | PS 基 AI | 该格式导入失败并提示 |
 
@@ -525,7 +535,12 @@ cmake -S FileIO -B FileIO/build
 cmake --build FileIO/build --config Release
 ctest --test-dir FileIO/build -C Release
 cmake -S FileIO -B FileIO/build -DBUILD_TESTS=OFF   # 只编库
+cmake -S FileIO -B FileIO/build -DFILEIO_NATIVE=OFF # 不编 native，不拉入 Engine 模块
 ```
+
+`FILEIO_NATIVE=OFF` 用于把 FileIO 作为独立库复制到其它工程：只保留外部格式的
+导入/导出，`libFileIO` 不链接 `EngineCommon` / `Engine2D` / `Engine3D` / protobuf。
+集成 CAD 构建（Main/UI 使用 native）必须保持 `ON`。
 
 `FileIO/CMakeLists.txt` 复用仓库统一配置（`../Config.cmake` +
 `../CMake/StandaloneInit.cmake`），并用 `_fileio_add_sibling()` 按依赖顺序拉入兄弟模块：
@@ -674,8 +689,9 @@ PLT 格式改进：
 
 **P2（架构收敛，非阻塞）**
 
-- 导出侧改吃 IR，去掉 `Writers/` 对 Engine2D/Engine3D 的 `dynamic_cast` 依赖，
-  依赖闭包缩到 `Utility + Log`。
+- ~~导出侧改吃 IR~~（第 1 期已完成：`IFileExportWriter` + `FioExportDocument`，
+  `Writers/` 不再 include Engine2D/Engine3D）。下一步是把 native 文档模型迁到
+  Engine 侧并删除 `FILEIO_NATIVE` 开关，最终依赖闭包缩到 `Utility + Log`。
 - `Fio::VecAprEntityPtr` 从公开头文件移除（现存的 ABI 技术债）。
 - 写出侧曲线离散段数改为按弦高误差自适应，替换当前固定 20/40 段。
 - Linux/macOS 上跑一次完整构建与 ctest。
