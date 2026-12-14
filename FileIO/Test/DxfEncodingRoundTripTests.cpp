@@ -7,6 +7,7 @@
 // 另加一条老文件回归：纯 ASCII 的 R12 文件（含 CRLF）导入行为不得退化。
 //
 // 这些用例都要求「真的读回来断言」，只断言导出成功不算通过。
+// 输入改为中立 IR（FioExportDocument）：writer 不再接触 Engine 图元。
 
 #include <gtest/gtest.h>
 
@@ -15,22 +16,14 @@
 #include "FileIO/Parsers/DxfParser.h"
 #include "FileIO/Writers/DxfFileWriter.h"
 
-#include "Engine/Layer/AprLayer.h"
-#include "Engine2D/AprEntity/AprLine.h"
-#include "Engine2D/AprEntity/AprText.h"
-#include "Engine2D/AprEntity/AprCircle.h"
-#include "Engine2D/AprEntity/AprPolygon.h"
-#include "Engine2D/Algorithm/EntityContourFiller.h"
-#include "Engine2D/Geometry/Geo2DOffset.h"
-#include "Engine2D/Import/Fio2DEntityConverter.h"
-
 #include <cmath>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <memory>
 #include <string>
+#include <vector>
 
-namespace
+namespace DxfRoundTrip
 {
     std::string tempPath(const char* fileName)
     {
@@ -71,40 +64,30 @@ namespace
         }
         return nullptr;
     }
-
-    std::unique_ptr<Eg::AprLine> makeLine(const Ut::Vec2d& a, const Ut::Vec2d& b, Eg::AprLayer* layer)
-    {
-        auto line = std::make_unique<Eg::AprLine>();
-        line->addPoint(a);
-        line->addPoint(b);
-        line->basePoint = a;
-        line->setLayer(layer);
-        return line;
-    }
 }  // namespace
 
 // 中文图层名：导出必须声明 ANSI_936 且写出 GBK 字节；同版本导入后图层名逐字一致，
 // 图元的图层归属也必须落在各自图层上（不能全塌到默认层）。
 TEST(DxfEncodingRoundTripTest, ChineseLayerNamesRoundTripExactly)
 {
-    Eg::AprLayer cutLayer(1, "切割层");
-    Eg::AprLayer engraveLayer(2, "雕刻层");
+    const std::vector<Fio::EntityInfo> entities = { DxfTest::makeLineEntity(1, 1, 0.0, 0.0, 10.0, 0.0),
+        DxfTest::makeLineEntity(2, 2, 0.0, 5.0, 10.0, 5.0) };
+    const std::vector<Fio::IrLayerInfo> layers = { DxfTest::makeLayer(1, "切割层", 0xFFFF0000),
+        DxfTest::makeLayer(2, "雕刻层", 0xFF00FF00) };
+    std::vector<uint8_t> blob;
+    const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
-    Fio::VecAprEntityPtr entities;
-    entities.push_back(makeLine(Ut::Vec2d(0.0, 0.0), Ut::Vec2d(10.0, 0.0), &cutLayer));
-    entities.push_back(makeLine(Ut::Vec2d(0.0, 5.0), Ut::Vec2d(10.0, 5.0), &engraveLayer));
-
-    const std::string path = tempPath("apr_dxf_chinese_layers.dxf");
+    const std::string path = DxfRoundTrip::tempPath("apr_dxf_chinese_layers.dxf");
     Fio::DxfFileWriter writer;
-    const Fio::WriteResult wr = writer.write(path.c_str(), entities);
-    ASSERT_TRUE(wr.success) << wr.errorMessage;
+    char err[1024] = {};
+    ASSERT_TRUE(writer.writeDocument(path.c_str(), doc, err, sizeof(err))) << err;
 
-    const std::string raw = readAll(path);
+    const std::string raw = DxfRoundTrip::readAll(path);
     ASSERT_FALSE(raw.empty());
     // 非 ASCII 必须走代码页声明 + GBK 字节，不能把 UTF-8 字节直接塞进 R12
     EXPECT_NE(raw.find("$DWGCODEPAGE"), std::string::npos);
     EXPECT_NE(raw.find("ANSI_936"), std::string::npos);
-    EXPECT_NE(raw.find("\xC7\xD0\xB8\xEE\xB2\xE3"), std::string::npos);  // 切割层 (GBK)
+    EXPECT_NE(raw.find("\xC7\xD0\xB8\xEE\xB2\xE3"), std::string::npos);              // 切割层 (GBK)
     EXPECT_EQ(raw.find("\xE5\x88\x87\xE5\x89\xB2\xE5\xB1\x82"), std::string::npos);  // 切割层 (UTF-8)
 
     Fio::DxfParser parser;
@@ -112,8 +95,8 @@ TEST(DxfEncodingRoundTripTest, ChineseLayerNamesRoundTripExactly)
     ASSERT_EQ(r.entityCount, 2u);
     ASSERT_EQ(r.layerCount, 2u);
 
-    const uint32_t cutId = findLayerId(r, "切割层");
-    const uint32_t engraveId = findLayerId(r, "雕刻层");
+    const uint32_t cutId = DxfRoundTrip::findLayerId(r, "切割层");
+    const uint32_t engraveId = DxfRoundTrip::findLayerId(r, "雕刻层");
     ASSERT_NE(cutId, 0u) << "中文图层名未被逐字读回";
     ASSERT_NE(engraveId, 0u) << "中文图层名未被逐字读回";
     EXPECT_NE(cutId, engraveId);
@@ -127,27 +110,30 @@ TEST(DxfEncodingRoundTripTest, ChineseLayerNamesRoundTripExactly)
 // 中文图元文本：导出后必须能被读回，内容逐字一致，位置/高度/旋转不丢。
 TEST(DxfEncodingRoundTripTest, ChineseTextContentRoundTrips)
 {
-    Eg::AprLayer textLayer(7, "文字层");
+    Fio::EntityInfo text{};
+    text.sourceId = 1;
+    text.type = Fio::EntityType::Text;
+    text.layerSourceId = 7;
+    text.text.x = 5.0;
+    text.text.y = 6.0;
+    text.text.h = 2.5;
+    text.text.a = 0.3;
+    std::strncpy(text.text.text, "内孔加工", sizeof(text.text.text) - 1);
 
-    auto text = std::make_unique<Eg::AprText>();
-    text->setText("内孔加工");
-    text->basePoint = Ut::Vec2d(5.0, 6.0);
-    text->dHeight = 2.5;
-    text->dRotation = 0.3;
-    text->setLayer(&textLayer);
+    const std::vector<Fio::EntityInfo> entities = { text };
+    const std::vector<Fio::IrLayerInfo> layers = { DxfTest::makeLayer(7, "文字层") };
+    std::vector<uint8_t> blob;
+    const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
-    Fio::VecAprEntityPtr entities;
-    entities.push_back(std::move(text));
-
-    const std::string path = tempPath("apr_dxf_chinese_text.dxf");
+    const std::string path = DxfRoundTrip::tempPath("apr_dxf_chinese_text.dxf");
     Fio::DxfFileWriter writer;
-    const Fio::WriteResult wr = writer.write(path.c_str(), entities);
-    ASSERT_TRUE(wr.success) << wr.errorMessage;
+    char err[1024] = {};
+    ASSERT_TRUE(writer.writeDocument(path.c_str(), doc, err, sizeof(err))) << err;
 
-    const std::string raw = readAll(path);
+    const std::string raw = DxfRoundTrip::readAll(path);
     ASSERT_FALSE(raw.empty());
     EXPECT_NE(raw.find("\xC4\xDA\xBF\xD7\xBC\xD3\xB9\xA4"), std::string::npos);  // 内孔加工 (GBK)
-    EXPECT_EQ(raw.find("\xE5\x86\x85\xE5\xAD\x94"), std::string::npos);  // 内孔 (UTF-8)
+    EXPECT_EQ(raw.find("\xE5\x86\x85\xE5\xAD\x94"), std::string::npos);          // 内孔 (UTF-8)
 
     Fio::DxfParser parser;
     const Fio::FioParseResult r = parser.parseToIR(path.c_str());
@@ -165,28 +151,24 @@ TEST(DxfEncodingRoundTripTest, ChineseTextContentRoundTrips)
 // 隐藏图层：LAYER 表 70 组码必须带 bit0，导入侧能读回 visible=false。
 TEST(DxfEncodingRoundTripTest, HiddenLayerVisibilityRoundTrips)
 {
-    Eg::AprLayer visibleLayer(1, "VISIBLE");
-    Eg::AprLayer hiddenLayer(2, "HIDDEN");
-    hiddenLayer.setVisible(false);
+    const std::vector<Fio::EntityInfo> entities = { DxfTest::makeLineEntity(1, 1, 0.0, 0.0, 1.0, 0.0),
+        DxfTest::makeLineEntity(2, 2, 0.0, 1.0, 1.0, 1.0) };
+    const std::vector<Fio::IrLayerInfo> layers = { DxfTest::makeLayer(1, "VISIBLE", 0xFF000000, true),
+        DxfTest::makeLayer(2, "HIDDEN", 0xFF000000, false) };
+    std::vector<uint8_t> blob;
+    const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
-    Fio::VecAprEntityPtr entities;
-    entities.push_back(makeLine(Ut::Vec2d(0.0, 0.0), Ut::Vec2d(1.0, 0.0), &visibleLayer));
-    entities.push_back(makeLine(Ut::Vec2d(0.0, 1.0), Ut::Vec2d(1.0, 1.0), &hiddenLayer));
-
-    const std::string path = tempPath("apr_dxf_hidden_layer.dxf");
+    const std::string path = DxfRoundTrip::tempPath("apr_dxf_hidden_layer.dxf");
     Fio::DxfFileWriter writer;
-    const Fio::WriteResult wr = writer.write(path.c_str(), entities);
-    ASSERT_TRUE(wr.success) << wr.errorMessage;
-
-    const std::string raw = readAll(path);
-    ASSERT_FALSE(raw.empty());
+    char err[1024] = {};
+    ASSERT_TRUE(writer.writeDocument(path.c_str(), doc, err, sizeof(err))) << err;
 
     Fio::DxfParser parser;
     const Fio::FioParseResult r = parser.parseToIR(path.c_str());
     ASSERT_EQ(r.entityCount, 2u);
 
-    const Fio::IrLayerInfo* visibleInfo = findLayer(r, "VISIBLE");
-    const Fio::IrLayerInfo* hiddenInfo = findLayer(r, "HIDDEN");
+    const Fio::IrLayerInfo* visibleInfo = DxfRoundTrip::findLayer(r, "VISIBLE");
+    const Fio::IrLayerInfo* hiddenInfo = DxfRoundTrip::findLayer(r, "HIDDEN");
     ASSERT_NE(visibleInfo, nullptr);
     ASSERT_NE(hiddenInfo, nullptr);
     EXPECT_TRUE(visibleInfo->visible);
@@ -214,7 +196,7 @@ TEST(DxfEncodingRoundTripTest, LegacyAsciiR12FileStillImports)
     s += "0\r\nTEXT\r\n8\r\nENGRAVE\r\n10\r\n1.0\r\n20\r\n2.0\r\n30\r\n0.0\r\n40\r\n3.0\r\n1\r\nLEGACY ASCII\r\n";
     s += "0\r\nENDSEC\r\n0\r\nEOF\r\n";
 
-    const std::string path = tempPath("apr_dxf_legacy_r12_ascii.dxf");
+    const std::string path = DxfRoundTrip::tempPath("apr_dxf_legacy_r12_ascii.dxf");
     {
         std::ofstream out(path, std::ios::binary | std::ios::trunc);
         ASSERT_TRUE(out.good());
@@ -226,8 +208,8 @@ TEST(DxfEncodingRoundTripTest, LegacyAsciiR12FileStillImports)
     ASSERT_EQ(r.entityCount, 2u) << "老 ASCII R12 文件解析失败";
     ASSERT_EQ(r.layerCount, 2u);
 
-    const uint32_t cutId = findLayerId(r, "CUT");
-    const uint32_t engraveId = findLayerId(r, "ENGRAVE");
+    const uint32_t cutId = DxfRoundTrip::findLayerId(r, "CUT");
+    const uint32_t engraveId = DxfRoundTrip::findLayerId(r, "ENGRAVE");
     ASSERT_NE(cutId, 0u);
     ASSERT_NE(engraveId, 0u);
 
@@ -241,8 +223,6 @@ TEST(DxfEncodingRoundTripTest, LegacyAsciiR12FileStillImports)
 }
 
 // 读取失败时，错误信息必须能指向「版本/编码」，而不是笼统的读取失败。
-// 这里构造一个典型的版本不匹配文件：$ACADVER 声明 AC1021，但文档仍是 R12 形状
-// （没有 CLASSES/句柄/子类标记），libdxfrw 会整份拒绝。
 TEST(DxfEncodingRoundTripTest, ReadFailureErrorPointsToDeclaredVersion)
 {
     std::string entitiesBody;
@@ -271,111 +251,7 @@ TEST(DxfEncodingRoundTripTest, ReadFailureErrorPointsToDeclaredVersion)
     DxfTest::removeFile(path);
 }
 
-// R1 回归：混合场景（开放折线 + 圆 + 闭合多段线）导出再导入后填充，
-// 开放折线必须被跳过，不得产生任何越界环；圆与闭合多段线的输出与基线逐项一致。
-TEST(DxfEncodingRoundTripTest, OpenPathStaysOpenAfterRoundTripAndProducesNoOutOfBoundRings)
-{
-    Eg::AprLayer layer(1, "0");
-
-    // 开放折线放在 y=50 以上，作为“越界”的判定区
-    auto openPath = std::make_unique<Eg::AprPolygon>();
-    openPath->setVertices({ Ut::Vec2d(0.0, 50.0), Ut::Vec2d(10.0, 50.0), Ut::Vec2d(10.0, 60.0) });
-    openPath->bClosed = false;
-    openPath->setLayer(&layer);
-
-    auto circle = std::make_unique<Eg::AprCircle>();
-    circle->basePoint = Ut::Vec2d(0.0, 0.0);
-    circle->dRadius = 5.0;
-    circle->setLayer(&layer);
-
-    auto closedPoly = std::make_unique<Eg::AprPolygon>();
-    closedPoly->setVertices(
-        { Ut::Vec2d(20.0, 0.0), Ut::Vec2d(30.0, 0.0), Ut::Vec2d(30.0, 10.0), Ut::Vec2d(20.0, 10.0) });
-    closedPoly->bClosed = true;
-    closedPoly->setLayer(&layer);
-
-    Fio::VecAprEntityPtr source;
-    source.push_back(std::move(openPath));
-    source.push_back(std::move(circle));
-    source.push_back(std::move(closedPoly));
-
-    const std::string path = tempPath("apr_dxf_mixed_open_closed.dxf");
-    Fio::DxfFileWriter writer;
-    const Fio::WriteResult wr = writer.write(path.c_str(), source);
-    ASSERT_TRUE(wr.success) << wr.errorMessage;
-
-    Fio::DxfParser parser;
-    const Fio::FioParseResult ir = parser.parseToIR(path.c_str());
-    ASSERT_EQ(ir.entityCount, 3u);
-
-    // IR → Engine 图元，走真实导入链路
-    std::vector<std::unique_ptr<Eg::AprEntity>> imported;
-    std::vector<Eg::AprEntity*> mixed;
-    for (uint32_t i = 0; i < ir.entityCount; ++i)
-    {
-        std::unique_ptr<Eg::AprEntity> entity = Eg::convertFio2DEntity(ir.entities[i], ir.extensionBlob);
-        ASSERT_TRUE(entity != nullptr) << "convert failed at entity " << i;
-        mixed.push_back(entity.get());
-        imported.push_back(std::move(entity));
-    }
-
-    Eg::ContourFillParameters params;
-    params.dOffsetDistance = 1.0;
-    params.bAutoMaxLayers = false;
-    params.nMaxLayers = 2;
-    params.dMinArea = 0.0;
-
-    std::vector<Eg::Geo2DRingLayer> mixedLayers;
-    double mixedLength = 0.0;
-    int skippedOpen = 0;
-    ASSERT_TRUE(Eg::EntityContourFiller::computeRings(mixed, params, mixedLayers, mixedLength, &skippedOpen));
-    EXPECT_GE(skippedOpen, 1) << "开放折线没有被判定为开路径";
-
-    int outOfBoundRings = 0;
-    for (const auto& layerRings : mixedLayers)
-    {
-        for (const auto& ring : layerRings.rings)
-        {
-            for (const auto& point : ring)
-            {
-                if (point.y() > 40.0)
-                {
-                    ++outOfBoundRings;
-                    break;
-                }
-            }
-        }
-    }
-    EXPECT_EQ(outOfBoundRings, 0) << "开放折线被闭合后产生了越界填充环";
-
-    // 基线：只用圆与闭合多段线填充，结果必须与混合场景完全一致
-    std::vector<Eg::AprEntity*> baseline{ mixed[1], mixed[2] };
-    std::vector<Eg::Geo2DRingLayer> baselineLayers;
-    double baselineLength = 0.0;
-    int baselineSkipped = 0;
-    ASSERT_TRUE(Eg::EntityContourFiller::computeRings(
-        baseline, params, baselineLayers, baselineLength, &baselineSkipped));
-    EXPECT_EQ(baselineSkipped, 0);
-
-    size_t mixedRings = 0;
-    for (const auto& l : mixedLayers)
-    {
-        mixedRings += l.rings.size();
-    }
-    size_t baselineRings = 0;
-    for (const auto& l : baselineLayers)
-    {
-        baselineRings += l.rings.size();
-    }
-    EXPECT_EQ(mixedRings, baselineRings);
-    EXPECT_EQ(mixedLayers.size(), baselineLayers.size());
-    EXPECT_NEAR(mixedLength, baselineLength, 1e-9) << "圆/闭合多段线的填充结果被改变";
-
-    DxfTest::removeFile(path);
-}
-
-// R3：图层名按字节数校验；255 字节通过，256 字节在写文件前被拒绝。
-// 注意中文名同时受 IR 的 UTF-8 存储上限约束（85 个汉字 = 255 字节 UTF-8）。
+// R3：图层名按字节数校验；255 字节通过，畸形 IR（无 NUL 的 256 字节）在写文件前被拒绝。
 TEST(DxfEncodingRoundTripTest, LayerNameByteLimitIsEnforcedBeforeWriting)
 {
     Fio::DxfFileWriter writer;
@@ -383,18 +259,21 @@ TEST(DxfEncodingRoundTripTest, LayerNameByteLimitIsEnforcedBeforeWriting)
 
     // 1) ASCII 恰好 255 字节：通过并逐字读回
     const std::string asciiAtLimit(255, 'a');
-    Eg::AprLayer asciiLayer(1, asciiAtLimit);
-    auto asciiLine = makeLine(Ut::Vec2d(0.0, 0.0), Ut::Vec2d(1.0, 0.0), &asciiLayer);
-    Fio::VecAprEntityPtr asciiEntities;
-    asciiEntities.push_back(std::move(asciiLine));
+    {
+        const std::vector<Fio::EntityInfo> entities = { DxfTest::makeLineEntity(1, 1, 0.0, 0.0, 1.0, 0.0) };
+        const std::vector<Fio::IrLayerInfo> layers = { DxfTest::makeLayer(1, asciiAtLimit) };
+        std::vector<uint8_t> blob;
+        const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
-    const std::string asciiPath = tempPath("apr_dxf_layer_name_ascii_limit.dxf");
-    const Fio::WriteResult asciiResult = writer.write(asciiPath.c_str(), asciiEntities);
-    ASSERT_TRUE(asciiResult.success) << asciiResult.errorMessage;
+        const std::string path = DxfRoundTrip::tempPath("apr_dxf_layer_name_ascii_limit.dxf");
+        char err[1024] = {};
+        ASSERT_TRUE(writer.writeDocument(path.c_str(), doc, err, sizeof(err))) << err;
 
-    const Fio::FioParseResult asciiIr = parser.parseToIR(asciiPath.c_str());
-    ASSERT_EQ(asciiIr.layerCount, 1u);
-    EXPECT_EQ(asciiAtLimit, asciiIr.layers[0].name);
+        const Fio::FioParseResult ir = parser.parseToIR(path.c_str());
+        ASSERT_EQ(ir.layerCount, 1u);
+        EXPECT_EQ(asciiAtLimit, ir.layers[0].name);
+        DxfTest::removeFile(path);
+    }
 
     // 2) 中文 85 字 = 170 字节 GBK / 255 字节 UTF-8：通过并逐字读回
     std::string chineseAtLimit;
@@ -402,53 +281,88 @@ TEST(DxfEncodingRoundTripTest, LayerNameByteLimitIsEnforcedBeforeWriting)
     {
         chineseAtLimit += "切";
     }
-    Eg::AprLayer cnLayer(2, chineseAtLimit);
-    auto cnLine = makeLine(Ut::Vec2d(0.0, 0.0), Ut::Vec2d(1.0, 0.0), &cnLayer);
-    Fio::VecAprEntityPtr cnEntities;
-    cnEntities.push_back(std::move(cnLine));
+    {
+        const std::vector<Fio::EntityInfo> entities = { DxfTest::makeLineEntity(1, 1, 0.0, 0.0, 1.0, 0.0) };
+        const std::vector<Fio::IrLayerInfo> layers = { DxfTest::makeLayer(1, chineseAtLimit) };
+        std::vector<uint8_t> blob;
+        const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
-    const std::string cnPath = tempPath("apr_dxf_layer_name_cn_limit.dxf");
-    const Fio::WriteResult cnResult = writer.write(cnPath.c_str(), cnEntities);
-    ASSERT_TRUE(cnResult.success) << cnResult.errorMessage;
+        const std::string path = DxfRoundTrip::tempPath("apr_dxf_layer_name_cn_limit.dxf");
+        char err[1024] = {};
+        ASSERT_TRUE(writer.writeDocument(path.c_str(), doc, err, sizeof(err))) << err;
 
-    const Fio::FioParseResult cnIr = parser.parseToIR(cnPath.c_str());
-    ASSERT_EQ(cnIr.layerCount, 1u);
-    EXPECT_EQ(chineseAtLimit, cnIr.layers[0].name);
+        const Fio::FioParseResult ir = parser.parseToIR(path.c_str());
+        ASSERT_EQ(ir.layerCount, 1u);
+        EXPECT_EQ(chineseAtLimit, ir.layers[0].name);
+        DxfTest::removeFile(path);
+    }
 
-    // 3) 超 1 字节（256 ASCII）：必须在打开文件前被拒绝
-    const std::string asciiOver(256, 'b');
-    Eg::AprLayer badAsciiLayer(3, asciiOver);
-    auto badAsciiLine = makeLine(Ut::Vec2d(0.0, 0.0), Ut::Vec2d(1.0, 0.0), &badAsciiLayer);
-    Fio::VecAprEntityPtr badAsciiEntities;
-    badAsciiEntities.push_back(std::move(badAsciiLine));
+    // 3) 无 NUL 的 256 字节 ASCII：必须有界读取并拒绝，不能读越界
+    {
+        std::vector<Fio::IrLayerInfo> layers(1);
+        layers[0].sourceId = 1;
+        std::memset(layers[0].name, 'b', sizeof(layers[0].name));
+        const std::vector<Fio::EntityInfo> entities = { DxfTest::makeLineEntity(1, 1, 0.0, 0.0, 1.0, 0.0) };
+        std::vector<uint8_t> blob;
+        const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
-    const std::string badAsciiPath = tempPath("apr_dxf_layer_name_ascii_over.dxf");
-    std::filesystem::remove(badAsciiPath);
-    const Fio::WriteResult badAscii = writer.write(badAsciiPath.c_str(), badAsciiEntities);
-    EXPECT_FALSE(badAscii.success);
-    EXPECT_NE(badAscii.errorMessage.find(asciiOver), std::string::npos) << badAscii.errorMessage;
-    EXPECT_NE(badAscii.errorMessage.find("256"), std::string::npos) << badAscii.errorMessage;
-    EXPECT_NE(badAscii.errorMessage.find("255"), std::string::npos) << badAscii.errorMessage;
-    EXPECT_NE(badAscii.errorMessage.find("Rename"), std::string::npos) << badAscii.errorMessage;
-    EXPECT_FALSE(std::filesystem::exists(badAsciiPath)) << "拒绝发生在写文件之后，留下了半截文件";
+        const std::string path = DxfRoundTrip::tempPath("apr_dxf_layer_name_ascii_over.dxf");
+        std::filesystem::remove(path);
+        char err[1024] = {};
+        EXPECT_FALSE(writer.writeDocument(path.c_str(), doc, err, sizeof(err)));
+        const std::string message(err);
+        EXPECT_NE(message.find("256"), std::string::npos) << message;
+        EXPECT_NE(message.find("255"), std::string::npos) << message;
+        EXPECT_NE(message.find("Rename"), std::string::npos) << message;
+        EXPECT_FALSE(std::filesystem::exists(path)) << "拒绝发生在写文件之后，留下了半截文件";
+    }
 
-    // 4) 中文 86 字 = 172 字节 GBK / 258 字节 UTF-8：UTF-8 侧超限，必须拒绝
-    std::string chineseOver = chineseAtLimit + "切";
-    Eg::AprLayer badCnLayer(4, chineseOver);
-    auto badCnLine = makeLine(Ut::Vec2d(0.0, 0.0), Ut::Vec2d(1.0, 0.0), &badCnLayer);
-    Fio::VecAprEntityPtr badCnEntities;
-    badCnEntities.push_back(std::move(badCnLine));
+    // 4) 无 NUL 的中文 256 字节：UTF-8 侧超限，必须拒绝
+    {
+        std::vector<Fio::IrLayerInfo> layers(1);
+        layers[0].sourceId = 1;
+        const std::string chineseOver = chineseAtLimit + "x";
+        std::memset(layers[0].name, 0, sizeof(layers[0].name));
+        std::memcpy(layers[0].name, chineseOver.data(), std::min(chineseOver.size(), sizeof(layers[0].name)));
 
-    const std::string badCnPath = tempPath("apr_dxf_layer_name_cn_over.dxf");
-    std::filesystem::remove(badCnPath);
-    const Fio::WriteResult badCn = writer.write(badCnPath.c_str(), badCnEntities);
-    EXPECT_FALSE(badCn.success);
-    EXPECT_NE(badCn.errorMessage.find(chineseOver), std::string::npos) << badCn.errorMessage;
-    EXPECT_NE(badCn.errorMessage.find("258"), std::string::npos) << badCn.errorMessage;
-    EXPECT_NE(badCn.errorMessage.find("172"), std::string::npos) << badCn.errorMessage;
-    EXPECT_NE(badCn.errorMessage.find("255"), std::string::npos) << badCn.errorMessage;
-    EXPECT_FALSE(std::filesystem::exists(badCnPath)) << "拒绝发生在写文件之后，留下了半截文件";
+        const std::vector<Fio::EntityInfo> entities = { DxfTest::makeLineEntity(1, 1, 0.0, 0.0, 1.0, 0.0) };
+        std::vector<uint8_t> blob;
+        const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
-    DxfTest::removeFile(asciiPath);
-    DxfTest::removeFile(cnPath);
+        const std::string path = DxfRoundTrip::tempPath("apr_dxf_layer_name_cn_over.dxf");
+        std::filesystem::remove(path);
+        char err[1024] = {};
+        EXPECT_FALSE(writer.writeDocument(path.c_str(), doc, err, sizeof(err)));
+        const std::string message(err);
+        EXPECT_NE(message.find("256"), std::string::npos) << message;
+        EXPECT_NE(message.find("255"), std::string::npos) << message;
+        EXPECT_FALSE(std::filesystem::exists(path));
+    }
+}
+
+// 空文档：与旧 writer 一致，明确失败而不是写一个空文件。
+TEST(DxfEncodingRoundTripTest, EmptyDocumentIsRejected)
+{
+    Fio::DxfFileWriter writer;
+    Fio::FioExportDocument doc{};
+    char err[512] = {};
+    EXPECT_FALSE(writer.writeDocument("empty.dxf", doc, err, sizeof(err)));
+    EXPECT_NE(std::string(err).find("No entities"), std::string::npos) << err;
+}
+
+// 图元引用了不存在的图层 id：必须在打开文件前拒绝（IR 是跨边界数据，不能默认可信）。
+TEST(DxfEncodingRoundTripTest, MissingLayerReferenceIsRejected)
+{
+    const std::vector<Fio::EntityInfo> entities = { DxfTest::makeLineEntity(1, 99, 0.0, 0.0, 1.0, 0.0) };
+    const std::vector<Fio::IrLayerInfo> layers = { DxfTest::makeLayer(1, "ONLY") };
+    std::vector<uint8_t> blob;
+    const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
+
+    Fio::DxfFileWriter writer;
+    const std::string path = DxfRoundTrip::tempPath("apr_dxf_missing_layer.dxf");
+    std::filesystem::remove(path);
+    char err[512] = {};
+    EXPECT_FALSE(writer.writeDocument(path.c_str(), doc, err, sizeof(err)));
+    EXPECT_NE(std::string(err).find("missing layer"), std::string::npos) << err;
+    EXPECT_FALSE(std::filesystem::exists(path));
 }

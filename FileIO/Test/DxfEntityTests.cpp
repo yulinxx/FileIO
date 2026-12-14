@@ -8,11 +8,11 @@
 #include "DxfTestUtils.h"
 #include "FileIO/Parsers/DxfParser.h"
 #include "FileIO/Writers/DxfFileWriter.h"
-#include "Engine2D/AprEntity/AprPolygon.h"
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <memory>
 #include <string>
@@ -135,18 +135,36 @@ TEST(DxfEntityTest, NegativeBulgeIsPreservedWithSign)
 TEST(DxfEntityTest, BulgeRoundTripsThroughDxfWriter)
 {
     // 导出必须写组码 42，否则再导入时圆弧会退化成直线弦。
-    auto poly = std::make_unique<Eg::AprPolygon>();
-    poly->bClosed = false;
-    poly->setVerticesWithBulges({ Ut::Vec2d(0.0, 0.0), Ut::Vec2d(10.0, 0.0) }, { 1.0, 0.0 });
+    std::vector<uint8_t> blob;
+    std::vector<Fio::EntityInfo> entities(1);
+    entities[0].sourceId = 1;
+    entities[0].type = Fio::EntityType::Polyline;
+    entities[0].vertexCount = 2;
 
-    Fio::VecAprEntityPtr entities;
-    entities.push_back(std::move(poly));
+    entities[0].extensionDataOffset = static_cast<uint32_t>(blob.size());
+    for (const double v : { 0.0, 0.0, 10.0, 0.0 })
+    {
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&v);
+        blob.insert(blob.end(), bytes, bytes + sizeof(v));
+    }
+    entities[0].extensionDataSize = static_cast<uint32_t>(blob.size()) - entities[0].extensionDataOffset;
+
+    entities[0].bulgeDataOffset = static_cast<uint32_t>(blob.size());
+    for (const double b : { 1.0, 0.0 })
+    {
+        const auto* bytes = reinterpret_cast<const uint8_t*>(&b);
+        blob.insert(blob.end(), bytes, bytes + sizeof(b));
+    }
+    entities[0].bulgeDataSize = static_cast<uint32_t>(blob.size()) - entities[0].bulgeDataOffset;
+
+    const std::vector<Fio::IrLayerInfo> layers;
+    const Fio::FioExportDocument doc = DxfTest::makeExportDoc(entities, layers, blob);
 
     const std::string path =
         (std::filesystem::temp_directory_path() / "apr_dxf_bulge_roundtrip.dxf").string();
     Fio::DxfFileWriter writer;
-    const Fio::WriteResult wr = writer.write(path.c_str(), entities);
-    ASSERT_TRUE(wr.success) << wr.errorMessage;
+    char err[512] = {};
+    ASSERT_TRUE(writer.writeDocument(path.c_str(), doc, err, sizeof(err))) << err;
 
     std::ifstream in(path, std::ios::binary);
     ASSERT_TRUE(in.good());

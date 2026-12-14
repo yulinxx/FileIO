@@ -11,6 +11,13 @@
 #include <string>
 #include <system_error>
 
+#include "FileIO/FioTypes.h"
+#include "Engine/FioContract/FioExportTypes.h"
+
+#include <cstdint>
+#include <cstring>
+#include <vector>
+
 namespace DxfTest
 {
     /// 写一个最小可解析的 DXF：HEADER + TABLES(LAYER "0") + BLOCKS + ENTITIES
@@ -84,5 +91,52 @@ namespace DxfTest
     {
         std::error_code ec;
         std::filesystem::remove(path, ec);
+    }
+
+    // ---- 导出侧（IR 输入）的构造工具 ----
+
+    inline Fio::IrLayerInfo makeLayer(uint32_t sourceId,
+        const std::string& name,
+        uint32_t color = 0xFF000000,
+        bool visible = true)
+    {
+        Fio::IrLayerInfo layer{};
+        layer.sourceId = sourceId;
+        layer.color = color;
+        layer.visible = visible;
+        std::strncpy(layer.name, name.c_str(), sizeof(layer.name) - 1);
+        return layer;
+    }
+
+    inline Fio::EntityInfo makeLineEntity(uint32_t sourceId,
+        uint32_t layerSourceId,
+        double x1,
+        double y1,
+        double x2,
+        double y2)
+    {
+        Fio::EntityInfo info{};
+        info.sourceId = sourceId;
+        info.type = Fio::EntityType::Line;
+        info.layerSourceId = layerSourceId;
+        info.line.x1 = x1;
+        info.line.y1 = y1;
+        info.line.x2 = x2;
+        info.line.y2 = y2;
+        return info;
+    }
+
+    /// 构造导出 IR 视图。所有容器必须活到 writer 调用结束。
+    inline Fio::FioExportDocument makeExportDoc(const std::vector<Fio::EntityInfo>& entities,
+        const std::vector<Fio::IrLayerInfo>& layers,
+        std::vector<uint8_t>& blob)
+    {
+        Fio::FioExportDocument doc;
+        doc.entities = entities.data();
+        doc.entityCount = static_cast<uint32_t>(entities.size());
+        doc.layers = layers.data();
+        doc.layerCount = static_cast<uint32_t>(layers.size());
+        doc.extensionBlob = Fio::BinaryBlob{ blob.data(), blob.size() };
+        return doc;
     }
 }  // namespace DxfTest
