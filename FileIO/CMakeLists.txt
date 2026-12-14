@@ -39,6 +39,14 @@ list(FILTER LIB_SOURCES EXCLUDE REGEX "${APR_SOURCE_EXCLUDE_REGEX}")
 list(FILTER LIB_HEADERS EXCLUDE REGEX "${APR_HEADER_EXCLUDE_REGEX}")
 
 # --- 第三方依赖 ---
+# 契约头（Engine/FioContract/*.h）是纯 POD、无链接符号：用一个 header-only
+# interface target 提供 include 路径，这样 FILEIO_NATIVE=OFF 时不链接 EngineCommon
+# 也能拿到中立 IR 契约。
+if(NOT TARGET FioContract)
+    add_library(FioContract INTERFACE)
+    target_include_directories(FioContract INTERFACE "${APR_ENGINE_COMMON_DIR}/Include")
+endif()
+
 # 必需性由根 CMakeLists 的 vcpkg 预检统一把关（CMake/VcpkgPreflight.cmake）：
 # 缺失时预检会汇总报错并给出安装命令，configure 在进入本模块之前就已失败，
 # 因此这里保持原生 find_package 调用，确保模块模式包的结果变量（如
@@ -101,6 +109,7 @@ apr_add_shared_library(${LIB_NAME}
         ${TIFF_INCLUDE_DIRS}
     PUBLIC_LINK_LIBRARIES
         Log
+        FioContract
     PRIVATE_LINK_LIBRARIES
         EngineCommon
         Engine2D

@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include "FileIO/FioTypes.h"
+#include "Engine/FioContract/FioExportTypes.h"
 #include <type_traits>
 
 // ---- POD 合规性验证 ----
@@ -20,6 +21,16 @@ TEST(FioTypesTest, BinaryBlobIsPOD)
 {
     EXPECT_TRUE(std::is_trivially_copyable_v<Fio::BinaryBlob>);
     EXPECT_TRUE(std::is_standard_layout_v<Fio::BinaryBlob>);
+}
+
+TEST(FioTypesTest, ExportDocumentIsPOD)
+{
+    EXPECT_TRUE(std::is_trivially_copyable_v<Fio::FioExportDocument>);
+    EXPECT_TRUE(std::is_standard_layout_v<Fio::FioExportDocument>);
+    const Fio::FioExportDocument doc{};
+    EXPECT_EQ(doc.entityCount, 0u);
+    EXPECT_EQ(doc.extensionBlob.data, nullptr);
+    EXPECT_FALSE(doc.hasBBox);
 }
 
 // ---- IrLayerInfo 默认构造 ----
