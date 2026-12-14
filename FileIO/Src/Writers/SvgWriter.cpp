@@ -1,21 +1,10 @@
 ﻿#include "FileIO/Writers/SvgWriter.h"
 
-#include "Engine2D/AprEntity/AprLine.h"
-#include "Engine2D/AprEntity/AprArc.h"
-#include "Engine2D/AprEntity/AprCircle.h"
-#include "Engine2D/AprEntity/AprEllipse.h"
-#include "Engine2D/AprEntity/AprPolygon.h"
-#include "Engine2D/AprEntity/AprBezier.h"
-#include "Engine2D/AprEntity/AprBezier2.h"
-#include "Engine2D/AprEntity/AprNurbs.h"
-#include "Engine2D/AprEntity/AprSmartLine.h"
-#include "Engine2D/AprEntity/AprPath.h"
-#include "Engine2D/Geometry/Geo2DPath.h"
-#include "Engine2D/Geo/GeometryContext.h"
-#include "Engine/Layer/AprLayer.h"
+#include "IrBlobReader.h"
+#include "IrGeometrySampling.h"
+#include "IrNurbsEval.h"
 
-#include "Ut/BBox2d.h"
-#include "Ut/Color.h"
+#include "Log/AprLogger.h"
 
 #include <algorithm>
 #include <cmath>
@@ -25,23 +14,124 @@
 #include <iomanip>
 #include <locale>
 #include <sstream>
+#include <string>
+#include <vector>
 
 namespace Fio
 {
     namespace
     {
-        std::string colorToHex(const Ut::Vec3f& color)
-        {
-            auto toByte = [](float c) {
-                const int v = static_cast<int>(std::round(std::clamp(c, 0.0f, 1.0f) * 255.0f));
-                return v;
-            };
+        // 二维点与曲线采样来自 IrGeometrySampling（不依赖 Utility / Engine）
+        using Pt = IrPoint2D;
 
+        void svgWriteError(char* buffer, size_t size, const std::string& message)
+        {
+            if (buffer == nullptr || size == 0)
+            {
+                return;
+            }
+            std::strncpy(buffer, message.c_str(), size - 1);
+            buffer[size - 1] = '\0';
+        }
+
+        struct SvgRgb
+        {
+            uint8_t r{ 0 };
+            uint8_t g{ 0 };
+            uint8_t b{ 0 };
+        };
+
+        SvgRgb svgRgbFromArgb(uint32_t argb)
+        {
+            return SvgRgb{ static_cast<uint8_t>((argb >> 16) & 0xFF),
+                static_cast<uint8_t>((argb >> 8) & 0xFF),
+                static_cast<uint8_t>(argb & 0xFF) };
+        }
+
+        std::string svgColorToHex(const SvgRgb& color)
+        {
             std::ostringstream oss;
-            oss << '#' << std::hex << std::setfill('0') << std::setw(2) << toByte(color.x()) << std::setw(2)
-                << toByte(color.y()) << std::setw(2) << toByte(color.z());
+            oss << '#' << std::hex << std::setfill('0') << std::setw(2) << static_cast<int>(color.r) << std::setw(2)
+                << static_cast<int>(color.g) << std::setw(2) << static_cast<int>(color.b);
             return oss.str();
         }
+
+        std::string strokeOf(const EntityInfo& info, const IrLayerInfo* layer)
+        {
+            if (info.colorPolicy == static_cast<uint8_t>(EntityColorPolicy::Explicit) && info.color != 0)
+            {
+                return svgColorToHex(svgRgbFromArgb(info.color));
+            }
+            if (layer != nullptr)
+            {
+                return svgColorToHex(svgRgbFromArgb(layer->color));
+            }
+            return "#000000";
+        }
+
+        const IrLayerInfo* findLayer(const FioExportDocument& document, uint32_t sourceId)
+        {
+            for (uint32_t i = 0; i < document.layerCount; ++i)
+            {
+                if (document.layers[i].sourceId == sourceId)
+                {
+                    return &document.layers[i];
+                }
+            }
+            return nullptr;
+        }
+
+        /// 模型坐标 → SVG 坐标（Y 翻转）
+        Pt toSvg(double x, double y, double offsetX, double offsetY)
+        {
+            return Pt{ x + offsetX, offsetY - y };
+        }
+
+        void writePolyline(std::ostringstream& body,
+            const std::string& attrs,
+            const std::vector<Pt>& points,
+            bool closed)
+        {
+            if (points.size() < 2)
+            {
+                return;
+            }
+            body << (closed ? "<polygon " : "<polyline ") << attrs << " points=\"";
+            for (const auto& p : points)
+            {
+                body << p.x << ',' << p.y << ' ';
+            }
+            body << "\"/>\n";
+        }
+
+        /// bulge = tan(θ/4)：把一段圆弧写成 SVG 的 A 命令。
+        /// 模型空间逆时针（bulge > 0）在 SVG 的 Y 翻转后视觉上是顺时针，故 sweep = 1。
+        void appendBulgeArc(std::ostringstream& d,
+            const Pt& p0,
+            const Pt& p1,
+            double bulge)
+        {
+            if (!std::isfinite(bulge) || std::fabs(bulge) < 1e-12)
+            {
+                d << " L " << p1.x << ' ' << p1.y;
+                return;
+            }
+            const double theta = 4.0 * std::atan(bulge);
+            const double dx = p1.x - p0.x;
+            const double dy = p1.y - p0.y;
+            const double chord = std::sqrt(dx * dx + dy * dy);
+            if (!(chord > 0.0) || !std::isfinite(theta))
+            {
+                d << " L " << p1.x << ' ' << p1.y;
+                return;
+            }
+            const double radius = chord / (2.0 * std::sin(std::fabs(theta) / 2.0));
+            const int largeArc = std::fabs(theta) > M_PI ? 1 : 0;
+            const int sweep = bulge > 0.0 ? 1 : 0;
+            d << " A " << radius << ' ' << radius << " 0 " << largeArc << ' ' << sweep << ' ' << p1.x << ' '
+              << p1.y;
+        }
+
     }  // namespace
 
     FileFormat SvgWriter::format() const
@@ -59,268 +149,256 @@ namespace Fio
         return copyToBuffer(buffer, bufferSize, "svg");
     }
 
-    WriteResult SvgWriter::write(const char* filePath, const VecAprEntityPtr& entities)
+    bool SvgWriter::writeDocument(const char* filePath,
+        const FioExportDocument& document,
+        char* errorBuffer,
+        size_t errorBufferSize)
     {
-        if (entities.empty())
+        if (filePath == nullptr || filePath[0] == '\0')
         {
-            return WriteResult::fail("No entities to export");
+            svgWriteError(errorBuffer, errorBufferSize, "Invalid file path: path is null or empty");
+            return false;
+        }
+        if (document.entityCount == 0 || document.entities == nullptr)
+        {
+            svgWriteError(errorBuffer, errorBufferSize, "No entities to export");
+            return false;
         }
 
-        Ut::BBox2d bbox;
-        for (const auto& entity : entities)
+        double minX = 0.0;
+        double minY = 0.0;
+        double maxX = 100.0;
+        double maxY = 100.0;
+        if (document.hasBBox)
         {
-            if (entity)
-            {
-                bbox.expand(entity->getBbox());
-            }
-        }
-
-        if (!bbox.isValid())
-        {
-            bbox = Ut::BBox2d(Ut::Vec2d(0, 0), Ut::Vec2d(100, 100));
+            minX = document.bboxMinX;
+            minY = document.bboxMinY;
+            maxX = document.bboxMaxX;
+            maxY = document.bboxMaxY;
         }
 
         const double margin = 5.0;
-        const double width = bbox.width() + margin * 2.0;
-        const double height = bbox.height() + margin * 2.0;
-        const double offsetX = -bbox.minPt.x() + margin;
-        const double offsetY = bbox.maxPt.y() + margin;
+        const double width = (maxX - minX) + margin * 2.0;
+        const double height = (maxY - minY) + margin * 2.0;
+        const double offsetX = -minX + margin;
+        const double offsetY = maxY + margin;
 
         std::ostringstream body;
         body.imbue(std::locale::classic());  // SVG 坐标小数点必须是 '.'，不随系统 locale 变化
         int exported = 0;
 
-        for (const auto& entity : entities)
+        for (uint32_t ei = 0; ei < document.entityCount; ++ei)
         {
-            if (!entity)
-            {
-                continue;
-            }
-
-            const Ut::Color entityColor = entity->getColor();
-            const std::string stroke = (entityColor.r() == 0.0f && entityColor.g() == 0.0f && entityColor.b() == 0.0f)
-                ? "#000000"
-                : colorToHex(Ut::Vec3f(entityColor.r(), entityColor.g(), entityColor.b()));
+            const EntityInfo& info = document.entities[ei];
+            const IrLayerInfo* layer = findLayer(document, info.layerSourceId);
             const std::string attrs =
-                "fill=\"none\" stroke=\"" + stroke + "\" stroke-width=\"2\"";  // 加大线宽以保证可见性
+                "fill=\"none\" stroke=\"" + strokeOf(info, layer) + "\" stroke-width=\"2\"";
 
-            switch (entity->eType)
+            switch (info.type)
             {
-            case Eg::EType::LINE:
+            case EntityType::Line:
             {
-                const auto* line = static_cast<const Eg::AprLine*>(entity.get());
-                if (line->pointRef().size() < 2)
-                {
-                    break;
-                }
-
-                body << "<polyline " << attrs << " points=\"";
-                for (const auto& pt : line->pointRef())
-                {
-                    body << (pt.x() + offsetX) << ',' << (offsetY - pt.y()) << ' ';
-                }
-                body << "\"/>\n";
+                writePolyline(body,
+                    attrs,
+                    { toSvg(info.line.x1, info.line.y1, offsetX, offsetY),
+                        toSvg(info.line.x2, info.line.y2, offsetX, offsetY) },
+                    false);
                 ++exported;
                 break;
             }
-            case Eg::EType::CIRCLE:
+            case EntityType::Circle:
             {
-                const auto* circle = static_cast<const Eg::AprCircle*>(entity.get());
-                body << "<circle " << attrs << " cx=\"" << (circle->basePoint.x() + offsetX) << '"' << " cy=\""
-                     << (offsetY - circle->basePoint.y()) << '"' << " r=\"" << circle->dRadius << "\"/>\n";
+                const Pt center = toSvg(info.circle.cx, info.circle.cy, offsetX, offsetY);
+                body << "<circle " << attrs << " cx=\"" << center.x << '"' << " cy=\"" << center.y << '"' << " r=\""
+                     << info.circle.r << "\"/>\n";
                 ++exported;
                 break;
             }
-            case Eg::EType::ARC:
+            case EntityType::Arc:
             {
-                const auto* arc = static_cast<const Eg::AprArc*>(entity.get());
-                const double sweep = arc->dEndAngle - arc->dStartAngle;
+                const double sweep = info.arc.ea - info.arc.sa;
                 const int largeArc = std::abs(sweep) > M_PI ? 1 : 0;
-                const double sx = arc->basePoint.x() + arc->dRadius * std::cos(arc->dStartAngle);
-                const double sy = arc->basePoint.y() + arc->dRadius * std::sin(arc->dStartAngle);
-                const double ex = arc->basePoint.x() + arc->dRadius * std::cos(arc->dEndAngle);
-                const double ey = arc->basePoint.y() + arc->dRadius * std::sin(arc->dEndAngle);
+                const double sx = info.arc.cx + info.arc.r * std::cos(info.arc.sa);
+                const double sy = info.arc.cy + info.arc.r * std::sin(info.arc.sa);
+                const double ex = info.arc.cx + info.arc.r * std::cos(info.arc.ea);
+                const double ey = info.arc.cy + info.arc.r * std::sin(info.arc.ea);
+                const Pt start = toSvg(sx, sy, offsetX, offsetY);
+                const Pt end = toSvg(ex, ey, offsetX, offsetY);
 
-                // SVG 中 Y 轴是翻转的（offsetY - y），所以扫掠方向相反：
-                // 角度增量为正表示逆时针，Y 翻转后视觉上变成顺时针。
-                // SVG sweep flag：0 = 逆时针，1 = 顺时针。
+                // SVG 中 Y 轴翻转，扫掠方向相反：模型逆时针 → SVG sweep flag 0。
                 const int sweepFlag = (sweep >= 0) ? 0 : 1;
+                body << "<path " << attrs << " d=\"M " << start.x << ' ' << start.y << " A " << info.arc.r << ' '
+                     << info.arc.r << " 0 " << largeArc << ' ' << sweepFlag << ' ' << end.x << ' ' << end.y << "\"/>\n";
+                ++exported;
+                break;
+            }
+            case EntityType::Ellipse:
+            {
+                const Pt center = toSvg(info.ellipse.cx, info.ellipse.cy, offsetX, offsetY);
+                body << "<ellipse " << attrs << " cx=\"" << center.x << '"' << " cy=\"" << center.y << '"' << " rx=\""
+                     << info.ellipse.rx << '"' << " ry=\"" << info.ellipse.ry << '"' << " transform=\"rotate("
+                     << (-info.ellipse.rot * 180.0 / M_PI) << ' ' << center.x << ' ' << center.y << ")\"/>\n";
+                ++exported;
+                break;
+            }
+            case EntityType::Polygon:
+            case EntityType::Polyline:
+            {
+                const IrBlobReader vertices(document.extensionBlob,
+                    info.extensionDataOffset,
+                    info.extensionDataSize);
+                if (!vertices.valid() || info.vertexCount < 2)
+                {
+                    APR_WARNF("[SvgWriter] Entity %llu has no valid vertex data, skipped",
+                        static_cast<unsigned long long>(info.sourceId));
+                    break;
+                }
 
-                body << "<path " << attrs << " d=\"M " << (sx + offsetX) << ' ' << (offsetY - sy) << " A "
-                     << arc->dRadius << ' ' << arc->dRadius << " 0 " << largeArc << ' ' << sweepFlag << ' '
-                     << (ex + offsetX) << ' ' << (offsetY - ey) << "\"/>\n";
+                std::vector<Pt> points;
+                points.reserve(info.vertexCount);
+                for (uint32_t i = 0; i < info.vertexCount; ++i)
+                {
+                    double x = 0.0;
+                    double y = 0.0;
+                    if (!vertices.readDouble(static_cast<size_t>(i) * 2, x) ||
+                        !vertices.readDouble(static_cast<size_t>(i) * 2 + 1, y))
+                    {
+                        break;
+                    }
+                    points.push_back(toSvg(x, y, offsetX, offsetY));
+                }
+
+                const IrBlobReader bulges(document.extensionBlob, info.bulgeDataOffset, info.bulgeDataSize);
+                const bool closed = info.type == EntityType::Polygon;
+                if (bulges.valid() && points.size() >= 2)
+                {
+                    std::ostringstream d;
+                    d.imbue(std::locale::classic());
+                    d << "M " << points[0].x << ' ' << points[0].y;
+                    for (size_t i = 0; i + 1 < points.size(); ++i)
+                    {
+                        double bulge = 0.0;
+                        bulges.readDouble(i, bulge);
+                        appendBulgeArc(d, points[i], points[i + 1], bulge);
+                    }
+                    if (closed)
+                    {
+                        double bulge = 0.0;
+                        bulges.readDouble(points.size() - 1, bulge);
+                        appendBulgeArc(d, points.back(), points.front(), bulge);
+                    }
+                    body << "<path " << attrs << " d=\"" << d.str() << "\"/>\n";
+                }
+                else
+                {
+                    writePolyline(body, attrs, points, closed);
+                }
                 ++exported;
                 break;
             }
-            case Eg::EType::ELLIPSE:
+            case EntityType::Bezier:
             {
-                const auto* ellipse = static_cast<const Eg::AprEllipse*>(entity.get());
-                body << "<ellipse " << attrs << " cx=\"" << (ellipse->basePoint.x() + offsetX) << '"' << " cy=\""
-                     << (offsetY - ellipse->basePoint.y()) << '"' << " rx=\"" << ellipse->dRadiusX << '"' << " ry=\""
-                     << ellipse->dRadiusY << '"' << " transform=\"rotate(" << (-ellipse->dRotation * 180.0 / M_PI) << ' '
-                     << (ellipse->basePoint.x() + offsetX) << ' ' << (offsetY - ellipse->basePoint.y()) << ")\"/>\n";
+                const Pt p0 = toSvg(info.line.x1, info.line.y1, offsetX, offsetY);
+                const Pt c0 = toSvg(info.bezier.c0x, info.bezier.c0y, offsetX, offsetY);
+                const Pt c1 = toSvg(info.bezier.c1x, info.bezier.c1y, offsetX, offsetY);
+                const Pt p1 = toSvg(info.bezier.ex, info.bezier.ey, offsetX, offsetY);
+                body << "<path " << attrs << " d=\"M " << p0.x << ' ' << p0.y << " C " << c0.x << ' ' << c0.y << ' '
+                     << c1.x << ' ' << c1.y << ' ' << p1.x << ' ' << p1.y << "\"/>\n";
                 ++exported;
                 break;
             }
-            case Eg::EType::POLYGON:
+            case EntityType::Bezier2:
             {
-                const auto* polygon = static_cast<const Eg::AprPolygon*>(entity.get());
-                // 带 bulge 的 DXF 折线先按 0.01 世界单位弦高展开；
-                // 直接输出控制顶点会把圆弧写成直线弦。
-                const std::vector<Ut::Vec2d> verts =
-                    polygon->hasBulges() ? polygon->outline(0.01) : polygon->vertices();
-                if (verts.size() < 2)
-                {
-                    break;
-                }
-                body << "<polygon " << attrs << " points=\"";
-                for (const auto& pt : verts)
-                {
-                    body << (pt.x() + offsetX) << ',' << (offsetY - pt.y()) << ' ';
-                }
-                if (polygon->bClosed)
-                {
-                    const auto& first = verts.front();
-                    body << (first.x() + offsetX) << ',' << (offsetY - first.y()) << ' ';
-                }
-                body << "\"/>\n";
+                const Pt p0 = toSvg(info.line.x1, info.line.y1, offsetX, offsetY);
+                const Pt c = toSvg(info.bezier2.cx, info.bezier2.cy, offsetX, offsetY);
+                const Pt p1 = toSvg(info.bezier2.ex, info.bezier2.ey, offsetX, offsetY);
+                const std::vector<Pt> points = sampleQuadratic(p0, c, p1, 20);
+                writePolyline(body, attrs, points, false);
                 ++exported;
                 break;
             }
-            case Eg::EType::BEZIER:
+            case EntityType::Nurbs:
+            case EntityType::Spline:
             {
-                const auto* bezier = static_cast<const Eg::AprBezier*>(entity.get());
-                body << "<path " << attrs << " d=\"M " << (bezier->basePoint.x() + offsetX) << ' '
-                     << (offsetY - bezier->basePoint.y()) << " C " << (bezier->ptCtrl0.x() + offsetX) << ' '
-                     << (offsetY - bezier->ptCtrl0.y()) << ' ' << (bezier->ptCtrl1.x() + offsetX) << ' '
-                     << (offsetY - bezier->ptCtrl1.y()) << ' ' << (bezier->ptEnd.x() + offsetX) << ' '
-                     << (offsetY - bezier->ptEnd.y()) << "\"/>\n";
-                ++exported;
-                break;
-            }
-            case Eg::EType::BEZIER2:
-            {
-                const auto* bezier2 = static_cast<const Eg::AprBezier2*>(entity.get());
-                constexpr int kSegCount = 20;
-                std::ostringstream d;
-                d.imbue(std::locale::classic());
-                d << "M " << (bezier2->basePoint.x() + offsetX) << ' ' << (offsetY - bezier2->basePoint.y());
-                for (int i = 1; i <= kSegCount; ++i)
-                {
-                    const double t = static_cast<double>(i) / kSegCount;
-                    const double u = 1.0 - t;
-                    const double x =
-                        u * u * bezier2->basePoint.x() + 2.0 * u * t * bezier2->ptCtrl.x() + t * t * bezier2->ptEnd.x();
-                    const double y =
-                        u * u * bezier2->basePoint.y() + 2.0 * u * t * bezier2->ptCtrl.y() + t * t * bezier2->ptEnd.y();
-                    d << " L " << (x + offsetX) << ' ' << (offsetY - y);
-                }
-                body << "<path " << attrs << " d=\"" << d.str() << "\"/>\n";
-                ++exported;
-                break;
-            }
-            case Eg::EType::SPLINE:
-            {
-                const auto* spline = static_cast<const Eg::AprNurbs*>(entity.get());
-                if (spline->controlPointCount() < 2)
-                {
-                    break;
-                }
+                const IrBlobReader data(document.extensionBlob,
+                    info.extensionDataOffset,
+                    info.extensionDataSize);
                 constexpr int kSegCount = 40;
-                std::ostringstream d;
-                d.imbue(std::locale::classic());
+                std::vector<Pt> points;
+                bool ok = data.valid() && info.nurbsCtrlPtCount >= 2;
+                for (int i = 0; ok && i <= kSegCount; ++i)
                 {
-                    const auto pt0 = spline->value(0.0);
-                    d << "M " << (pt0.x() + offsetX) << ' ' << (offsetY - pt0.y());
+                    double x = 0.0;
+                    double y = 0.0;
+                    ok = evaluateNurbsCurve(data,
+                        info.nurbsCtrlPtCount,
+                        info.nurbsKnotCount,
+                        info.nurbsDegree,
+                        static_cast<double>(i) / kSegCount,
+                        x,
+                        y);
+                    if (ok)
+                    {
+                        points.push_back(toSvg(x, y, offsetX, offsetY));
+                    }
                 }
-                for (int i = 1; i <= kSegCount; ++i)
+                if (!ok)
                 {
-                    const double t = static_cast<double>(i) / kSegCount;
-                    const auto pt = spline->value(t);
-                    d << " L " << (pt.x() + offsetX) << ' ' << (offsetY - pt.y());
+                    APR_WARNF("[SvgWriter] NURBS %llu lacks valid control data, skipped",
+                        static_cast<unsigned long long>(info.sourceId));
+                    break;
                 }
-                body << "<path " << attrs << " d=\"" << d.str() << "\"/>\n";
+                writePolyline(body, attrs, points, false);
                 ++exported;
                 break;
             }
-            case Eg::EType::SMARTLINE:
+            case EntityType::SmartLine:
             {
-                const auto* smartLine = static_cast<const Eg::AprSmartLine*>(entity.get());
-                for (size_t si = 0; si < smartLine->segmentCount(); ++si)
-                {
-                    const auto* seg = smartLine->segment(si);
-                    if (!seg)
-                    {
-                        continue;
-                    }
-                    switch (seg->eType)
-                    {
-                    case Eg::EType::LINE:
-                    {
-                        const auto* ln = static_cast<const Eg::AprLine*>(seg);
-                        if (ln->pointRef().size() < 2)
-                        {
-                            break;
-                        }
-                        body << "<polyline " << attrs << " points=\"";
-                        for (const auto& pt : ln->pointRef())
-                        {
-                            body << (pt.x() + offsetX) << ',' << (offsetY - pt.y()) << ' ';
-                        }
-                        body << "\"/>\n";
-                        break;
-                    }
-                    case Eg::EType::ARC:
-                    {
-                        const auto* arc = static_cast<const Eg::AprArc*>(seg);
-                        const double sweep = arc->dEndAngle - arc->dStartAngle;
-                        const int largeArc = std::abs(sweep) > M_PI ? 1 : 0;
-                        const double sx = arc->basePoint.x() + arc->dRadius * std::cos(arc->dStartAngle);
-                        const double sy = arc->basePoint.y() + arc->dRadius * std::sin(arc->dStartAngle);
-                        const double ex = arc->basePoint.x() + arc->dRadius * std::cos(arc->dEndAngle);
-                        const double ey = arc->basePoint.y() + arc->dRadius * std::sin(arc->dEndAngle);
-                        // Y 轴翻转，扫掠方向相反
-                        body << "<path " << attrs << " d=\"M " << (sx + offsetX) << ' ' << (offsetY - sy) << " A "
-                             << arc->dRadius << ' ' << arc->dRadius << " 0 " << largeArc << ' ' << (sweep >= 0 ? 0 : 1)
-                             << ' ' << (ex + offsetX) << ' ' << (offsetY - ey) << "\"/>\n";
-                        break;
-                    }
-                    case Eg::EType::CIRCLE:
-                    {
-                        const auto* circle = static_cast<const Eg::AprCircle*>(seg);
-                        body << "<circle " << attrs << " cx=\"" << (circle->basePoint.x() + offsetX) << '"' << " cy=\""
-                             << (offsetY - circle->basePoint.y()) << '"' << " r=\"" << circle->dRadius << "\"/>\n";
-                        break;
-                    }
-                    default:
-                        break;
-                    }
-                }
-                ++exported;
-                break;
-            }
-            case Eg::EType::PATH:
-            {
-                const auto* path = static_cast<const Eg::AprPath*>(entity.get());
-                Ut::Vec2dVector pts = Eg::Geo2DPath::toPolyline(entity.get(), Eg::GeometryContext{});
-                if (pts.size() < 2)
+                const IrBlobReader data(document.extensionBlob,
+                    info.extensionDataOffset,
+                    info.extensionDataSize);
+                if (!data.valid())
                 {
                     break;
                 }
-                if (path && path->bClosed && pts.size() > 2 && (pts.front() - pts.back()).length() < 1e-6)
+                const size_t segCount = data.doubleCount() / kSmartSegStride;
+                for (size_t s = 0; s < segCount; ++s)
                 {
-                    pts.pop_back();
+                    double record[kSmartSegStride] = {};
+                    bool ok = true;
+                    for (uint32_t k = 0; k < kSmartSegStride; ++k)
+                    {
+                        ok = ok && data.readDouble(s * kSmartSegStride + k, record[k]);
+                    }
+                    if (!ok)
+                    {
+                        break;
+                    }
+                    const auto kind = static_cast<SmartSegKind>(static_cast<int>(record[0]));
+                    if (kind == SmartSegKind::Line)
+                    {
+                        writePolyline(body,
+                            attrs,
+                            { toSvg(record[1], record[2], offsetX, offsetY),
+                                toSvg(record[3], record[4], offsetX, offsetY) },
+                            false);
+                    }
+                    else if (kind == SmartSegKind::Bezier2)
+                    {
+                        const Pt p0 = toSvg(record[1], record[2], offsetX, offsetY);
+                        const Pt c = toSvg(record[3], record[4], offsetX, offsetY);
+                        const Pt p1 = toSvg(record[5], record[6], offsetX, offsetY);
+                        writePolyline(body, attrs, sampleQuadratic(p0, c, p1, 20), false);
+                    }
+                    else if (kind == SmartSegKind::Bezier)
+                    {
+                        const Pt p0 = toSvg(record[1], record[2], offsetX, offsetY);
+                        const Pt c0 = toSvg(record[3], record[4], offsetX, offsetY);
+                        const Pt c1 = toSvg(record[5], record[6], offsetX, offsetY);
+                        const Pt p1 = toSvg(record[7], record[8], offsetX, offsetY);
+                        writePolyline(body, attrs, sampleCubic(p0, c0, c1, p1, 20), false);
+                    }
                 }
-                body << "<polyline " << attrs << " points=\"";
-                for (const auto& pt : pts)
-                {
-                    body << (pt.x() + offsetX) << ',' << (offsetY - pt.y()) << ' ';
-                }
-                if (path && path->bClosed)
-                {
-                    body << (pts.front().x() + offsetX) << ',' << (offsetY - pts.front().y()) << ' ';
-                }
-                body << "\"/>\n";
                 ++exported;
                 break;
             }
@@ -331,14 +409,16 @@ namespace Fio
 
         if (exported == 0)
         {
-            return WriteResult::fail("No supported entities to export as SVG");
+            svgWriteError(errorBuffer, errorBufferSize, "No supported entities to export as SVG");
+            return false;
         }
 
         std::filesystem::path fsPath = std::filesystem::u8path(filePath);
         std::ofstream out(fsPath, std::ios::binary | std::ios::trunc);
         if (!out)
         {
-            return WriteResult::fail(std::string("Cannot open file for writing: ") + filePath);
+            svgWriteError(errorBuffer, errorBufferSize, std::string("Cannot open file for writing: ") + filePath);
+            return false;
         }
 
         out << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
@@ -347,6 +427,6 @@ namespace Fio
             << " viewBox=\"0 0 " << width << ' ' << height << "\">\n"
             << body.str() << "</svg>\n";
 
-        return WriteResult::ok();
+        return true;
     }
 }  // namespace Fio
