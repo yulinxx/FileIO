@@ -288,6 +288,32 @@ TEST(FileParserFactoryTest, CreateDestroyReportsExpectedFormat)
 // IGES（UG）参数布局
 // ============================================================================
 
+TEST(IgesParserTest, StandardAndLegacyLineParameterLayoutsAreDistinguished)
+{
+    const auto standardPath = pcTempPath("apr_iges_line_standard.igs");
+    ASSERT_TRUE(pcWriteText(standardPath, pcMakeIges(110, { "110,1.,2.,0.,3.,4.,0.;" })));
+    Fio::UgParser parser;
+    Fio::FioParseResult standard = parser.parseToIR(standardPath.string().c_str());
+    pcRemoveFile(standardPath);
+    ASSERT_EQ(standard.entityCount, 1u);
+    ASSERT_EQ(standard.entities[0].type, Fio::EntityType::Line);
+    EXPECT_DOUBLE_EQ(standard.entities[0].line.x1, 1.0);
+    EXPECT_DOUBLE_EQ(standard.entities[0].line.y1, 2.0);
+    EXPECT_DOUBLE_EQ(standard.entities[0].line.x2, 3.0);
+    EXPECT_DOUBLE_EQ(standard.entities[0].line.y2, 4.0);
+
+    const auto legacyPath = pcTempPath("apr_iges_line_legacy.igs");
+    ASSERT_TRUE(pcWriteText(legacyPath, pcMakeIges(110, { "110,0.,1.,2.,0.,3.,4.,0.;" })));
+    const Fio::FioParseResult legacy = parser.parseToIR(legacyPath.string().c_str());
+    pcRemoveFile(legacyPath);
+    ASSERT_EQ(legacy.entityCount, 1u);
+    ASSERT_EQ(legacy.entities[0].type, Fio::EntityType::Line);
+    EXPECT_DOUBLE_EQ(legacy.entities[0].line.x1, 1.0);
+    EXPECT_DOUBLE_EQ(legacy.entities[0].line.y1, 2.0);
+    EXPECT_DOUBLE_EQ(legacy.entities[0].line.x2, 3.0);
+    EXPECT_DOUBLE_EQ(legacy.entities[0].line.y2, 4.0);
+}
+
 TEST(IgesParserTest, StandardArcUsesCenterStartEndOrder)
 {
     // IGES 100: ZT, XC, YC, X1, Y1, X2, Y2
@@ -906,5 +932,5 @@ TEST(StepParserTest, KeepsRegistrationButFailsWithExplicitNotImplemented)
 
     EXPECT_FALSE(ok);
     EXPECT_EQ(r.entityCount, 0u);
-    EXPECT_NE(std::string(err).find("STEP 解析未实现"), std::string::npos) << "err=" << err;
+    EXPECT_NE(std::string(err).find("STEP import is not implemented"), std::string::npos) << "err=" << err;
 }

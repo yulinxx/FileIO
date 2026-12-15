@@ -67,7 +67,8 @@ namespace Fio
         {
             std::vector<IrPoint2D> points;
             const IrBlobReader vertices(document.extensionBlob, info.extensionDataOffset, info.extensionDataSize);
-            if (!vertices.valid() || info.vertexCount == 0)
+            if (!vertices.valid() || info.vertexCount < 2 ||
+                vertices.doubleCount() < static_cast<size_t>(info.vertexCount) * 2)
             {
                 return points;
             }
@@ -128,7 +129,7 @@ namespace Fio
             drawPolyline(out, sampleQuadratic(p0, c, p1, 20), false);
         }
 
-        void drawNurbs(std::ostringstream& out, const FioExportDocument& document, const EntityInfo& info)
+        bool drawNurbs(std::ostringstream& out, const FioExportDocument& document, const EntityInfo& info)
         {
             const IrBlobReader data(document.extensionBlob, info.extensionDataOffset, info.extensionDataSize);
             constexpr int kSegCount = 40;
@@ -154,18 +155,20 @@ namespace Fio
             {
                 APR_WARNF("[PltWriter] NURBS %llu lacks valid control data, skipped",
                     static_cast<unsigned long long>(info.sourceId));
-                return;
+                return false;
             }
             drawPolyline(out, points, false);
+            return !points.empty();
         }
 
-        void drawSmartLine(std::ostringstream& out, const FioExportDocument& document, const EntityInfo& info)
+        bool drawSmartLine(std::ostringstream& out, const FioExportDocument& document, const EntityInfo& info)
         {
             const IrBlobReader data(document.extensionBlob, info.extensionDataOffset, info.extensionDataSize);
             if (!data.valid())
             {
-                return;
+                return false;
             }
+            bool produced = false;
             const size_t segCount = data.doubleCount() / kSmartSegStride;
             for (size_t s = 0; s < segCount; ++s)
             {
@@ -182,10 +185,12 @@ namespace Fio
                 const auto kind = static_cast<SmartSegKind>(static_cast<int>(record[0]));
                 if (kind == SmartSegKind::Line)
                 {
+                    produced = true;
                     drawPolyline(out, { IrPoint2D{ record[1], record[2] }, IrPoint2D{ record[3], record[4] } }, false);
                 }
                 else if (kind == SmartSegKind::Bezier2)
                 {
+                    produced = true;
                     drawBezier2(out,
                         IrPoint2D{ record[1], record[2] },
                         IrPoint2D{ record[3], record[4] },
@@ -193,6 +198,7 @@ namespace Fio
                 }
                 else if (kind == SmartSegKind::Bezier)
                 {
+                    produced = true;
                     drawBezier(out,
                         IrPoint2D{ record[1], record[2] },
                         IrPoint2D{ record[3], record[4] },
@@ -200,6 +206,7 @@ namespace Fio
                         IrPoint2D{ record[7], record[8] });
                 }
             }
+            return produced;
         }
     }  // namespace
 
@@ -310,14 +317,18 @@ namespace Fio
             case EntityType::Nurbs:
             case EntityType::Spline:
             {
-                drawNurbs(hpgl, document, info);
-                ++exported;
+                if (drawNurbs(hpgl, document, info))
+                {
+                    ++exported;
+                }
                 break;
             }
             case EntityType::SmartLine:
             {
-                drawSmartLine(hpgl, document, info);
-                ++exported;
+                if (drawSmartLine(hpgl, document, info))
+                {
+                    ++exported;
+                }
                 break;
             }
             default:

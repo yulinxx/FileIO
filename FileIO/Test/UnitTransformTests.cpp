@@ -19,6 +19,7 @@
 #include "FileIO/Parsers/DxfParser.h"
 
 #include <cmath>
+#include <limits>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -58,6 +59,19 @@ TEST(UnitTransformTest, UnknownUnitReturnsZero)
     EXPECT_DOUBLE_EQ(Fio::unitToMillimeters(""), 0.0);
     EXPECT_DOUBLE_EQ(Fio::unitToMillimeters(nullptr), 0.0);
     EXPECT_DOUBLE_EQ(Fio::unitToMillimeters("banana"), 0.0);
+}
+
+TEST(UnitTransformTest, RejectsInvalidScaleAndNullResult)
+{
+    Fio::FioParseResult result{};
+    EXPECT_FALSE(Fio::scaleParseResult(nullptr, 2.0));
+    EXPECT_FALSE(Fio::scaleParseResult(&result, 0.0));
+    EXPECT_FALSE(Fio::scaleParseResult(&result, -1.0));
+    EXPECT_FALSE(Fio::scaleParseResult(&result, std::numeric_limits<double>::quiet_NaN()));
+    EXPECT_FALSE(Fio::scaleParseResult(&result, std::numeric_limits<double>::infinity()));
+
+    EXPECT_TRUE(Fio::scaleParseResult(&result, 1.0));
+    EXPECT_TRUE(Fio::scaleParseResult(&result, 2.0));
 }
 
 TEST(UnitTransformTest, ScaleRatioInchToMm)

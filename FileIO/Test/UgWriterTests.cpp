@@ -48,8 +48,10 @@ TEST(UgWriterTest, LineAndCircleProduceIgesSections)
     const std::string text = ugReadAll(path);
     ASSERT_FALSE(text.empty());
     EXPECT_EQ(text.back(), '\n');
-    EXPECT_NE(text.find("116"), std::string::npos) << "直线没有写成 IGES 116";
-    EXPECT_NE(text.find("102"), std::string::npos) << "圆没有写成 IGES 102";
+    EXPECT_NE(text.find("     110"), std::string::npos) << "Line was not written as IGES 110";
+    EXPECT_NE(text.find("     100"), std::string::npos) << "Circle was not written as IGES 100";
+    EXPECT_EQ(text.find("     116"), std::string::npos) << "Line must not be written as IGES 116 point";
+    EXPECT_EQ(text.find("     102"), std::string::npos) << "Circle must not rely on unsupported IGES 102";
 
     DxfTest::removeFile(path);
 }

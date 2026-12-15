@@ -514,7 +514,8 @@ namespace Fio
                 const IrBlobReader vertices(document.extensionBlob,
                     info.extensionDataOffset,
                     info.extensionDataSize);
-                if (!vertices.valid() || info.vertexCount < 2)
+                if (!vertices.valid() || info.vertexCount < 2 ||
+                    vertices.doubleCount() < static_cast<size_t>(info.vertexCount) * 2)
                 {
                     APR_WARNF("[DxfFileWriter] Entity %llu has no valid vertex data, skipped",
                         static_cast<unsigned long long>(info.sourceId));

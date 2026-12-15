@@ -241,16 +241,24 @@ namespace Fio
             {
             case kEntityLine:
             {
-                // 110 直线参数：Z(1) X1(2) Y1(3) Z1(4) X2(5) Y2(6) Z2(7)
-                if (p.size() < 6)
+                // 标准 IGES 110：X1,Y1,Z1,X2,Y2,Z2。
+                // 部分历史实现会在最前面额外写 ZT；对 7 个及以上参数保留兼容读取。
+                if (p.size() >= 7)
                 {
-                    break;
+                    info.type = EntityType::Line;
+                    info.line.x1 = p[1];
+                    info.line.y1 = p[2];
+                    info.line.x2 = p[4];
+                    info.line.y2 = p[5];
                 }
-                info.type = EntityType::Line;
-                info.line.x1 = p[1];
-                info.line.y1 = p[2];
-                info.line.x2 = p[4];
-                info.line.y2 = p[5];
+                else if (p.size() >= 6)
+                {
+                    info.type = EntityType::Line;
+                    info.line.x1 = p[0];
+                    info.line.y1 = p[1];
+                    info.line.x2 = p[3];
+                    info.line.y2 = p[4];
+                }
                 break;
             }
             case kEntityCircularArc:

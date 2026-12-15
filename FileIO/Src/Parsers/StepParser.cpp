@@ -205,7 +205,7 @@ namespace Fio
         // 明确告知“未实现”，并把告警计入 FioParseResult；FileIOManager 会据此
         // 返回失败，并把 lastError() 写进调用方错误缓冲区。
         std::snprintf(m_lastError, sizeof(m_lastError),
-            "STEP 解析未实现：当前构建未启用 STEP 导入（.stp/.step）");
+            "STEP import is not implemented: STEP support is disabled in this build (.stp/.step)");
         pub.warnings().push_back("STEP import is not implemented");
         APR_WARNF("[StepParser] parseToIR: STEP import not implemented: %s", filePath ? filePath : "");
         return pub.publish("STEP");

@@ -10,8 +10,8 @@ namespace Fio
      *
      * 输出 IGES 5.3 格式，Siemens NX / Unigraphics 可直接导入。
      * 输入是中立 IR（FioExportDocument），支持的图元类型：
-     *   - Line → 116
-     *   - Circle / Arc → 102
+     *   - Line → 110
+     *   - Circle / Arc → 100（整圆使用起止点重合的圆弧）
      *   - Ellipse → 104
      *   - Polygon / Polyline → 106（带 bulge 时先展开为折线）
      *   - Bezier / Bezier2 / Nurbs / Spline → 126（离散为样条）

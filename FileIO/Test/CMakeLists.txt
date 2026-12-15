@@ -60,7 +60,13 @@ target_link_libraries(FileIOTests PRIVATE
     Log
     GTest::gtest
     GTest::gtest_main
+    ${WebP_LIBRARIES}
+    TIFF::TIFF
 )
+target_include_directories(FileIOTests PRIVATE ${WebP_INCLUDE_DIRS})
+if(BUILD_GEOMODELCORE)
+    target_compile_definitions(FileIOTests PRIVATE FILEIO_HAS_GEOMODELCORE=1)
+endif()
 if(FILEIO_NATIVE)
     target_link_libraries(FileIOTests PRIVATE Engine2D Engine3D)
 endif()
@@ -89,11 +95,8 @@ if(WIN32)
     )
 endif()
 
-# PRE_TEST：FileIOTests 经 Log 间接依赖 Qt DLL；即便已拷运行库，推迟到
-# ctest 运行时发现也与 UI/PythonHost 保持一致，避免构建环境 PATH 差异。
-gtest_discover_tests(FileIOTests
-    DISCOVERY_MODE PRE_TEST
-    DISCOVERY_TIMEOUT 120
+# 每个测试程序注册一个 CTest 入口，运行期 DLL 依赖由上方拷贝规则处理。
+apr_register_gtest(FileIOTests
     PROPERTIES LABELS "io fileio")
 
 set_property(TARGET FileIOTests PROPERTY FOLDER "Tests")

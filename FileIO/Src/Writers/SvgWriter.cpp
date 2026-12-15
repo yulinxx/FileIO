@@ -247,7 +247,8 @@ namespace Fio
                 const IrBlobReader vertices(document.extensionBlob,
                     info.extensionDataOffset,
                     info.extensionDataSize);
-                if (!vertices.valid() || info.vertexCount < 2)
+                if (!vertices.valid() || info.vertexCount < 2 ||
+                    vertices.doubleCount() < static_cast<size_t>(info.vertexCount) * 2)
                 {
                     APR_WARNF("[SvgWriter] Entity %llu has no valid vertex data, skipped",
                         static_cast<unsigned long long>(info.sourceId));
@@ -362,6 +363,7 @@ namespace Fio
                     break;
                 }
                 const size_t segCount = data.doubleCount() / kSmartSegStride;
+                bool produced = false;
                 for (size_t s = 0; s < segCount; ++s)
                 {
                     double record[kSmartSegStride] = {};
@@ -377,6 +379,7 @@ namespace Fio
                     const auto kind = static_cast<SmartSegKind>(static_cast<int>(record[0]));
                     if (kind == SmartSegKind::Line)
                     {
+                        produced = true;
                         writePolyline(body,
                             attrs,
                             { toSvg(record[1], record[2], offsetX, offsetY),
@@ -385,6 +388,7 @@ namespace Fio
                     }
                     else if (kind == SmartSegKind::Bezier2)
                     {
+                        produced = true;
                         const Pt p0 = toSvg(record[1], record[2], offsetX, offsetY);
                         const Pt c = toSvg(record[3], record[4], offsetX, offsetY);
                         const Pt p1 = toSvg(record[5], record[6], offsetX, offsetY);
@@ -392,6 +396,7 @@ namespace Fio
                     }
                     else if (kind == SmartSegKind::Bezier)
                     {
+                        produced = true;
                         const Pt p0 = toSvg(record[1], record[2], offsetX, offsetY);
                         const Pt c0 = toSvg(record[3], record[4], offsetX, offsetY);
                         const Pt c1 = toSvg(record[5], record[6], offsetX, offsetY);
@@ -399,7 +404,10 @@ namespace Fio
                         writePolyline(body, attrs, sampleCubic(p0, c0, c1, p1, 20), false);
                     }
                 }
-                ++exported;
+                if (produced)
+                {
+                    ++exported;
+                }
                 break;
             }
             default:

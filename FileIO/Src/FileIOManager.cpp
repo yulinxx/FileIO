@@ -43,7 +43,7 @@ namespace Fio
                 }
                 joined += exts[i];
             }
-            size_t needed = joined.size() + 1;  // 含结尾 '\0'
+            const size_t needed = joined.size();
             if (buffer && bufferSize > 0)
             {
                 size_t n = joined.size();

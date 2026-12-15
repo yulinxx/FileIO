@@ -59,6 +59,21 @@ namespace Fio
             return s;
         }
 
+        // 写固定 80 列记录：1-72 列为数据，73 列为段字母，74-80 列为序号。
+        void writeSectionRecord(std::ostream& out, const std::string& data, char section, int sequence)
+        {
+            std::string record = data;
+            if (record.size() < 72)
+            {
+                record.append(72 - record.size(), ' ');
+            }
+            record += section;
+            std::ostringstream tail;
+            tail << std::setw(7) << sequence;
+            record += tail.str();
+            out << record << '\n';
+        }
+
         // 写目录段条目 (D) - 每个图元占2行 (共160字符)
         void writeDirectoryEntry(
             std::ostream& out, int& dirSeq, int entityType, int paramPointer, int paramCount, int color = 256)
@@ -71,16 +86,8 @@ namespace Fio
                 << std::setw(8) << 0             // 33-40: 图层
                 << std::setw(8) << 0             // 41-48: 视图
                 << std::setw(8) << 0             // 49-56: 变换矩阵
-                << std::setw(8) << 0             // 57-64: 标签显示
-                << std::setw(8) << ++dirSeq;     // 65-72: 序列号
-            de1 << "D";
-
-            std::string s1 = de1.str();
-            while (static_cast<int>(s1.size()) < 80)
-            {
-                s1 += ' ';
-            }
-            out << s1 << '\n';
+                << std::setw(8) << 0;            // 57-64: 标签显示
+            writeSectionRecord(out, de1.str(), 'D', ++dirSeq);
 
             std::ostringstream de2;
             de2 << std::setw(8) << color       // 1-8:   颜色号 (256=ByLayer)
@@ -90,38 +97,59 @@ namespace Fio
                 << std::setw(8) << 0           // 33-40: 相关性
                 << std::setw(8) << 0           // 41-48: 重量
                 << std::setw(8) << 0           // 49-56: 节数
-                << std::setw(8) << 0           // 57-64: 标签
-                << std::setw(8) << ++dirSeq;   // 65-72: 序列号
-            de2 << "D";
-
-            std::string s2 = de2.str();
-            while (static_cast<int>(s2.size()) < 80)
-            {
-                s2 += ' ';
-            }
-            out << s2 << '\n';
+                << std::setw(8) << 0;           // 57-64: 标签
+            writeSectionRecord(out, de2.str(), 'D', ++dirSeq);
         }
 
-        // 写参数段条目 (P) - 每行80字符；每行最后1字符: 最后一行 'T', 其他 ' '
-        void writeParameterLine(std::ostream& out, int entityType, const std::string& params, int& paramSeq, bool isLast)
+        // 写参数段（P）。首记录 1-8 列为类型号，续记录留空；参数在逗号边界跨行。
+        int writeParameterData(std::ostream& out, int entityType, const std::string& params, int& paramSeq)
         {
-            std::ostringstream line;
-            line << std::setw(8) << entityType << params;
-            std::string s = line.str();
+            constexpr size_t kPrefixWidth = 8;
+            constexpr size_t kDataWidth = 72;
+            constexpr size_t kParamWidth = kDataWidth - kPrefixWidth;
 
-            if (static_cast<int>(s.size()) > 72)
+            size_t offset = 0;
+            bool firstRecord = true;
+            int recordCount = 0;
+            do
             {
-                s = s.substr(0, 72);
-            }
-            while (static_cast<int>(s.size()) < 72)
-            {
-                s += ' ';
-            }
+                const size_t remaining = params.size() - offset;
+                size_t chunkSize = std::min(kParamWidth, remaining);
+                if (remaining > kParamWidth)
+                {
+                    const size_t end = offset + chunkSize;
+                    const size_t comma = params.rfind(',', end - 1);
+                    if (comma != std::string::npos && comma > offset)
+                    {
+                        chunkSize = comma - offset + 1;
+                    }
+                }
 
-            std::ostringstream tail;
-            tail << std::setw(8) << ++paramSeq << (isLast ? 'T' : ' ');
-            s += tail.str();
-            out << s << '\n';
+                std::string data(kPrefixWidth, ' ');
+                if (firstRecord)
+                {
+                    std::ostringstream prefix;
+                    prefix << std::setw(kPrefixWidth) << entityType;
+                    data = prefix.str();
+                    firstRecord = false;
+                }
+                data += params.substr(offset, chunkSize);
+                writeSectionRecord(out, data, 'P', ++paramSeq);
+                ++recordCount;
+                offset += chunkSize;
+            } while (offset < params.size());
+            return recordCount;
+        }
+
+        void writeIgesEntity(std::ostream& dir, std::ostream& param, int entityType, const std::string& params,
+            int& dirSeq, int& paramSeq)
+        {
+            // 首记录的类型号与第一个参数之间必须有逗号；旧调用方可能已带前导逗号。
+            const std::string parameterText =
+                (!params.empty() && params.front() == ',') ? params : "," + params;
+            const int paramPointer = paramSeq + 1;
+            const int paramCount = writeParameterData(param, entityType, parameterText, paramSeq);
+            writeDirectoryEntry(dir, dirSeq, entityType, paramPointer, paramCount);
         }
 
         // 写终止段 (T)
@@ -152,36 +180,37 @@ namespace Fio
             int& dirSeq, int& paramSeq)
         {
             std::ostringstream params;
-            params << ",1,1," << igesDouble(a.x) << "," << igesDouble(a.y) << "," << igesDouble(0.0) << ","
+            // 标准 IGES 110：X1,Y1,Z1,X2,Y2,Z2，没有额外的 ZT 参数。
+            params << igesDouble(a.x) << "," << igesDouble(a.y) << "," << igesDouble(0.0) << ","
                    << igesDouble(b.x) << "," << igesDouble(b.y) << "," << igesDouble(0.0) << ";";
-            writeDirectoryEntry(dir, dirSeq, 116, paramSeq + 1, 1);
-            writeParameterLine(param, 116, params.str(), paramSeq, true);
+            writeIgesEntity(dir, param, 110, params.str(), dirSeq, paramSeq);
         }
 
-        void addIgesArc102(std::ostream& dir, std::ostream& param, const EntityInfo& info, int& dirSeq,
+        void addIgesArc100(std::ostream& dir, std::ostream& param, const EntityInfo& info, int& dirSeq,
             int& paramSeq)
         {
+            const double startX = info.arc.cx + info.arc.r * std::cos(info.arc.sa);
+            const double startY = info.arc.cy + info.arc.r * std::sin(info.arc.sa);
+            const double endX = info.arc.cx + info.arc.r * std::cos(info.arc.ea);
+            const double endY = info.arc.cy + info.arc.r * std::sin(info.arc.ea);
             std::ostringstream params;
-            params << ",0,2,1,0,"
-                   << "1,100,1,"
-                   << "0," << igesDouble(info.arc.cx) << "," << igesDouble(info.arc.cy) << ","
-                   << igesDouble(0.0) << "," << igesDouble(info.arc.r) << "," << igesDouble(info.arc.sa) << ","
-                   << igesDouble(info.arc.ea) << ";";
-            writeDirectoryEntry(dir, dirSeq, 102, paramSeq + 1, 1);
-            writeParameterLine(param, 102, params.str(), paramSeq, true);
+            // 标准 IGES 100：ZT,XC,YC,X1,Y1,X2,Y2；起止点由圆心、半径和角度求得。
+            params << "0," << igesDouble(info.arc.cx) << "," << igesDouble(info.arc.cy) << ","
+                   << igesDouble(startX) << "," << igesDouble(startY) << "," << igesDouble(endX) << ","
+                   << igesDouble(endY) << ";";
+            writeIgesEntity(dir, param, 100, params.str(), dirSeq, paramSeq);
         }
 
-        void addIgesCircle102(std::ostream& dir, std::ostream& param, const EntityInfo& info, int& dirSeq,
+        void addIgesCircle100(std::ostream& dir, std::ostream& param, const EntityInfo& info, int& dirSeq,
             int& paramSeq)
         {
+            const double startX = info.circle.cx + info.circle.r;
             std::ostringstream params;
-            params << ",0,2,1,0,"
-                   << "1,100,1,"
-                   << "0," << igesDouble(info.circle.cx) << "," << igesDouble(info.circle.cy) << ","
-                   << igesDouble(0.0) << "," << igesDouble(info.circle.r) << "," << igesDouble(0.0) << ","
-                   << igesDouble(2.0 * kIrPi) << ";";
-            writeDirectoryEntry(dir, dirSeq, 102, paramSeq + 1, 1);
-            writeParameterLine(param, 102, params.str(), paramSeq, true);
+            // 起止点重合的 100 圆弧表示整圆；本项目 UG 解析器也会将其还原为 Circle。
+            params << "0," << igesDouble(info.circle.cx) << "," << igesDouble(info.circle.cy) << ","
+                   << igesDouble(startX) << "," << igesDouble(info.circle.cy) << "," << igesDouble(startX) << ","
+                   << igesDouble(info.circle.cy) << ";";
+            writeIgesEntity(dir, param, 100, params.str(), dirSeq, paramSeq);
         }
 
         void addIgesEllipse104(std::ostream& dir, std::ostream& param, const EntityInfo& info, int& dirSeq,
@@ -193,8 +222,7 @@ namespace Fio
                    << igesDouble(info.ellipse.rx * std::sin(info.ellipse.rot)) << ","
                    << igesDouble(info.ellipse.ry / std::max(info.ellipse.rx, 1e-9)) << ","
                    << igesDouble(info.ellipse.sa) << "," << igesDouble(info.ellipse.ea) << ";";
-            writeDirectoryEntry(dir, dirSeq, 104, paramSeq + 1, 1);
-            writeParameterLine(param, 104, params.str(), paramSeq, true);
+            writeIgesEntity(dir, param, 104, params.str(), dirSeq, paramSeq);
         }
 
         /// IGES 106：折线（参数 = 闭合标志, 顶点数, x1,y1, ...）
@@ -206,14 +234,14 @@ namespace Fio
                 return;
             }
             std::ostringstream params;
-            params << "," << (closed ? 1 : 0) << "," << points.size();
+            // IP=1 表示二维点对，随后是权威顶点数 N；闭合轮廓已在点序列末尾重复首点。
+            params << "1," << points.size();
             for (const auto& p : points)
             {
                 params << "," << igesDouble(p.x) << "," << igesDouble(p.y);
             }
             params << ";";
-            writeDirectoryEntry(dir, dirSeq, 106, paramSeq + 1, 1);
-            writeParameterLine(param, 106, params.str(), paramSeq, true);
+            writeIgesEntity(dir, param, 106, params.str(), dirSeq, paramSeq);
         }
 
         /// IGES 126：以离散点构造三次样条（与旧实现相同的参数布局）
@@ -232,8 +260,7 @@ namespace Fio
                 params << "," << igesDouble(p.x) << "," << igesDouble(p.y);
             }
             params << ";";
-            writeDirectoryEntry(dir, dirSeq, 126, paramSeq + 1, 1);
-            writeParameterLine(param, 126, params.str(), paramSeq, true);
+            writeIgesEntity(dir, param, 126, params.str(), dirSeq, paramSeq);
         }
 
         /// 从 blob 读顶点 + bulge，展开成折线（IGES 106 用）。
@@ -372,10 +399,10 @@ namespace Fio
                     paramSeq);
                 break;
             case EntityType::Circle:
-                addIgesCircle102(dir, param, info, dirSeq, paramSeq);
+                addIgesCircle100(dir, param, info, dirSeq, paramSeq);
                 break;
             case EntityType::Arc:
-                addIgesArc102(dir, param, info, dirSeq, paramSeq);
+                addIgesArc100(dir, param, info, dirSeq, paramSeq);
                 break;
             case EntityType::Ellipse:
                 addIgesEllipse104(dir, param, info, dirSeq, paramSeq);

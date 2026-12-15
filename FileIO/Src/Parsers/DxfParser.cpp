@@ -1874,6 +1874,11 @@ namespace Fio
     {
         APR_INFOF("[DxfParser] parseToIR START: filePath=%s", filePath ? filePath : "(null path)");
         setLastError(std::string());
+        if (filePath == nullptr || filePath[0] == '\0')
+        {
+            setLastError("Invalid file path");
+            return FioParseResult{};
+        }
         const auto startTime = std::chrono::steady_clock::now();
 
         // 图元 / 图层 / 群组 / 扩展数据的缓冲区统一由 IrPublisher 持有（每线程一份），
