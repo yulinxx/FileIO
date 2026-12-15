@@ -154,3 +154,8 @@ $RECYCLE.BIN/
 # ---- 测试输出 / 缓存 ----
 Testing/
 .cache/
+
+# ---- 示例运行产物 ----
+# AprFileIOExample 在当前工作目录生成输入 DXF 与 round-trip 输出 DXF。
+AprFileIOExample.dxf
+AprFileIOExample_out.dxf
