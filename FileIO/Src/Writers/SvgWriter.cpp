@@ -126,7 +126,7 @@ namespace Fio
                 return;
             }
             const double radius = chord / (2.0 * std::sin(std::fabs(theta) / 2.0));
-            const int largeArc = std::fabs(theta) > M_PI ? 1 : 0;
+            const int largeArc = std::fabs(theta) > kIrPi ? 1 : 0;
             const int sweep = bulge > 0.0 ? 1 : 0;
             d << " A " << radius << ' ' << radius << " 0 " << largeArc << ' ' << sweep << ' ' << p1.x << ' '
               << p1.y;
@@ -217,7 +217,7 @@ namespace Fio
             case EntityType::Arc:
             {
                 const double sweep = info.arc.ea - info.arc.sa;
-                const int largeArc = std::abs(sweep) > M_PI ? 1 : 0;
+                const int largeArc = std::abs(sweep) > kIrPi ? 1 : 0;
                 const double sx = info.arc.cx + info.arc.r * std::cos(info.arc.sa);
                 const double sy = info.arc.cy + info.arc.r * std::sin(info.arc.sa);
                 const double ex = info.arc.cx + info.arc.r * std::cos(info.arc.ea);
@@ -237,7 +237,7 @@ namespace Fio
                 const Pt center = toSvg(info.ellipse.cx, info.ellipse.cy, offsetX, offsetY);
                 body << "<ellipse " << attrs << " cx=\"" << center.x << '"' << " cy=\"" << center.y << '"' << " rx=\""
                      << info.ellipse.rx << '"' << " ry=\"" << info.ellipse.ry << '"' << " transform=\"rotate("
-                     << (-info.ellipse.rot * 180.0 / M_PI) << ' ' << center.x << ' ' << center.y << ")\"/>\n";
+                     << (-info.ellipse.rot * 180.0 / kIrPi) << ' ' << center.x << ' ' << center.y << ")\"/>\n";
                 ++exported;
                 break;
             }

@@ -1,6 +1,7 @@
 #include "FileIO/Writers/DxfFileWriter.h"
 
 #include "IrBlobReader.h"
+#include "IrGeometrySampling.h"
 #include "IrNurbsEval.h"
 
 #include "Log/AprLogger.h"
@@ -490,8 +491,8 @@ namespace Fio
                 writePair(out, 40, info.arc.r);
                 // DXF ARC 只能表达「从 50 逆时针到 51」；顺时针弧换成同一段点集的逆时针写法，
                 // 否则别的软件读到的是另一侧的补弧
-                writePair(out, 50, std::min(info.arc.sa, info.arc.ea) * 180.0 / M_PI);
-                writePair(out, 51, std::max(info.arc.sa, info.arc.ea) * 180.0 / M_PI);
+                writePair(out, 50, std::min(info.arc.sa, info.arc.ea) * 180.0 / kIrPi);
+                writePair(out, 51, std::max(info.arc.sa, info.arc.ea) * 180.0 / kIrPi);
                 ++exported;
                 break;
             }
@@ -696,7 +697,7 @@ namespace Fio
                 writePair(out, 30, 0.0);
                 writePair(out, 40, info.text.h);
                 writePair(out, 1, encodeDxfText(content));
-                writePair(out, 50, info.text.a * 180.0 / M_PI);
+                writePair(out, 50, info.text.a * 180.0 / kIrPi);
                 writePair(out, 7, "Standard");
                 ++exported;
                 break;
